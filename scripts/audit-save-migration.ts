@@ -206,8 +206,11 @@ assert(
     'Migration should dismiss an in-progress ceremony containing only removed legacy categories.'
 );
 
-// A contradictory positive register requires recoverable review, not guessed unit changes.
-assertThrowsRecovery(() => migratePlayerSave({
+/* The June-July 2026 glitch (one stored Apple share, one held): 1.0.22 added this case to restore the catalog count, and
+   23 Oct 2026 turned it into a refusal, which locked returning players out of their careers ("inconsistent stock
+   register", 23 Nov 2026). It is the 1.0.22 rule again: the count the game reads is stored, the holding stays one share,
+   and one share is not full ownership. Real contradictions still go to review (audit:old-save-shapes, audit:stock-save-safety). */
+const ownershipGlitch = migratePlayerSave({
     ...INITIAL_PLAYER,
     id: 'stock_ownership_glitch_save',
     money: 500,
@@ -224,7 +227,12 @@ assertThrowsRecovery(() => migratePlayerSave({
         lastDividendPayoutWeek: 0,
     } as any],
     portfolio: [{ stockId: 'stk_apple', shares: 1, averageCost: 185, totalInvested: 185 }],
-} as any));
+} as any);
+const migratedApple = ownershipGlitch.stocks.find(stock => stock.id === 'stk_apple')!;
+assert(migratedApple.outstandingShares === 15_300_000_000 && getStockOutstandingShares(migratedApple) === 15_300_000_000, 'Migration should restore canonical Apple outstanding shares when old saves stored one share.');
+assert(ownershipGlitch.portfolio.find(position => position.stockId === 'stk_apple')?.shares === 1, 'The one held Apple share is kept.');
+assert(getStockOwnershipPercent(1, migratedApple) < 0.01, 'One Apple share must not migrate into full ownership.');
+assert((ownershipGlitch.flags.legacyStockCountRepairs as any)?.stk_apple?.originalCount === '1', 'The original stored count is kept for review.');
 
 const runawayStockSave = migratePlayerSave({
     ...INITIAL_PLAYER,

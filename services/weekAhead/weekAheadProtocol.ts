@@ -7,12 +7,12 @@ import type { SaveWriterConfig } from '../saveWriterConfig';
 /* Week Ahead messages (2026-11-12). Ids rise on the main thread; only the newest one is worked on. */
 export type WeekAheadToWorker =
     /** Sent once. Portraits the main thread drew (cache key, data URL) and its NPC list, before any week. */
-    | { kind: 'init'; portraits: Array<[string, string]>; npcs: unknown[]; writers?: SaveWriterConfig }
+    | { kind: 'init'; portraits: Array<[string, string]>; npcs: unknown[]; writers?: SaveWriterConfig; nameBook?: WeekAheadNameBook }
     /** Prepare the week after this career (a structured copy of the main thread's live state), with the main
      *  thread's NPC list as it is now (a week the main thread ran itself changed it). */
-    | { kind: 'speculate'; id: number; player: Player; npcs: unknown[] }
+    | { kind: 'speculate'; id: number; player: Player; npcs: unknown[]; nameBook?: WeekAheadNameBook }
     /** Prepare the week after the week just taken, shown through prepareProcessedWeekForUi. */
-    | { kind: 'continue'; id: number }
+    | { kind: 'continue'; id: number; nameBook?: WeekAheadNameBook }
     /** The prepared week looks like it will be used: work out its patches and write it ahead now. Until then the
      *  worker does neither (a week replaced before that cost only its simulation). stage: where, on top of the live
      *  copy as the main thread knows it now (25 Nov 2026: it was the one of the moment the career was sent, and an
@@ -26,6 +26,9 @@ export type WeekAheadToWorker =
     | { kind: 'drop' };
 
 export interface WeekAheadVerifiedLive { digest: string; token: string | null }
+/** 22 Nov 2026 (NPC names): the main thread's phone book (the worker has no storage), sent with every week so the
+ *  worker's people carry the same names. */
+export interface WeekAheadNameBook { stamp: string; names: Record<string, string>; formerNames: Record<string, string[]> }
 /** Write the prepared week ahead (not live) into this slot's older copy, on top of this verified live copy. */
 export interface WeekAheadStageRequest {
     key: string;

@@ -4,9 +4,10 @@ import { getGenderedAvatar, getPortraitsForWorker, isFaceStillWaiting, peopleFor
 import { PORTRAIT_PENDING_PREFIX } from './weekAheadProtocol';
 import type { WeekAheadResult } from './weekAheadEngine';
 import { applySentCareerPatches } from './careerPatch';
-import type { WeekAheadStageRequest, WeekAheadToMain, WeekAheadToWorker, WeekAheadVerifiedLive } from './weekAheadProtocol';
+import type { WeekAheadNameBook, WeekAheadStageRequest, WeekAheadToMain, WeekAheadToWorker, WeekAheadVerifiedLive } from './weekAheadProtocol';
 import { exportSaveWriteRecord, persistSaveWriteRecord } from '../saveWriteLimits';
 import { getSaveWriterConfig } from '../saveWriterConfig';
+import { getNameBook, getNameBookStamp } from '../nameBook';
 
 /** Phase 1 (2026-11-17), plan item 3: the worker gets the slot's learned write limit (it has no localStorage). */
 const withWriteRecord = (stage: WeekAheadStageRequest | null): WeekAheadStageRequest | null => (
@@ -136,7 +137,10 @@ export const createWeekAheadClient = (
     let seq = 0;
     /** The career object on screen that the worker's newest request belongs to, and the main thread's NPC entries
      *  as that request saw them (a screen that replaces an NPC since makes the prepared week stale). */
-    let current: { id: number; basis: Player; done: boolean; npcRefs: unknown[]; settled: boolean; startedAt: number } | null = null;
+    /* 22 Nov 2026 (NPC names): nameStamp is the phone book a request was made with; a week made with another book is
+       never taken (it would bring back names the player changed). */
+    let current: { id: number; basis: Player; done: boolean; npcRefs: unknown[]; settled: boolean; startedAt: number; nameStamp: string } | null = null;
+    const nameBookForWorker = (): WeekAheadNameBook => { const book = getNameBook(); return { stamp: book.stamp, names: book.names, formerNames: book.formerNames }; };
     let engineBusyMs = 0;
     let engineDiscardedMs = 0;
     const preparingCheck = () => Boolean(worker && current && !current.done);
@@ -200,8 +204,8 @@ export const createWeekAheadClient = (
         const id = ++seq;
         discardCurrent();
         // 21 Nov 2026: a face nobody has read yet goes as a pending mark, so sending the list draws nothing (npcAvatar.ts)
-        if (!post({ kind: 'speculate', id, player, npcs: peopleForWorker(NPC_DATABASE as unknown[], PORTRAIT_PENDING_PREFIX) })) { current = null; return false; }
-        current = { id, basis: player, done: false, npcRefs: (NPC_DATABASE as unknown[]).slice(), settled: false, startedAt: Date.now() };
+        if (!post({ kind: 'speculate', id, player, npcs: peopleForWorker(NPC_DATABASE as unknown[], PORTRAIT_PENDING_PREFIX), nameBook: nameBookForWorker() })) { current = null; return false; }
+        current = { id, basis: player, done: false, npcRefs: (NPC_DATABASE as unknown[]).slice(), settled: false, startedAt: Date.now(), nameStamp: getNameBookStamp() };
         return true;
     };
 
@@ -269,14 +273,14 @@ export const createWeekAheadClient = (
         // Portraits first: the worker loads the game code only after it has them (see weekAhead.worker.ts).
         // Phase 1 (2026-11-17): the load-time faces and the NPC list's faces, not every face of the session.
         // Phase 2b (2026-11-19): the session's format 2 writers, so the prepared week writes what the main path would.
-        if (!post({ kind: 'init', portraits: getPortraitsForWorker(NPC_DATABASE as unknown[]), npcs: peopleForWorker(NPC_DATABASE as unknown[], PORTRAIT_PENDING_PREFIX), writers: { ...getSaveWriterConfig() } })) giveUp('init could not be sent');
+        if (!post({ kind: 'init', portraits: getPortraitsForWorker(NPC_DATABASE as unknown[]), npcs: peopleForWorker(NPC_DATABASE as unknown[], PORTRAIT_PENDING_PREFIX), writers: { ...getSaveWriterConfig() }, nameBook: nameBookForWorker() })) giveUp('init could not be sent');
     }
 
     /** Back on screen or on Home: the career on screen is sent at once if nothing is prepared for it; a prepared
      *  week gets its settle pause again. */
     const resume = () => {
         if (!ready || unusable || !active()) return;
-        if (latest && !(current && onlyCarriedFieldsDiffer(current.basis, latest))) send(latest);
+        if (latest && !(current && current.nameStamp === getNameBookStamp() && onlyCarriedFieldsDiffer(current.basis, latest))) send(latest);
         else armSettle();
     };
 
@@ -284,13 +288,13 @@ export const createWeekAheadClient = (
         noteCareer(player) {
             latest = player;
             if (!ready || unusable) return;
-            if (current && onlyCarriedFieldsDiffer(current.basis, player)) return;
+            if (current && current.nameStamp === getNameBookStamp() && onlyCarriedFieldsDiffer(current.basis, player)) return;
             if (sendTimer) { clearTimeout(sendTimer); sendTimer = null; }
             clearSettle();
             if (!active()) { stopPreparing(); return; }
             sendTimer = setTimeout(() => {
                 sendTimer = null;
-                if (latest === player && active() && !(current && onlyCarriedFieldsDiffer(current.basis, player))) send(player);
+                if (latest === player && active() && !(current && current.nameStamp === getNameBookStamp() && onlyCarriedFieldsDiffer(current.basis, player))) send(player);
             }, policy.quietMs);
         },
         async take(player, timeoutMs, write, plan) {
@@ -300,7 +304,7 @@ export const createWeekAheadClient = (
             /* Phase 1 of the week-speed plan (2026-11-17): nothing prepared for this exact career means the main thread
                plays the week at once. Starting a fresh background week at the tap and waiting for it made players
                wait up to 90 s (field waits of 23, 42 and 48 s). */
-            if (!current || !onlyCarriedFieldsDiffer(current.basis, player) || !npcListUnchangedSince(current.npcRefs)) {
+            if (!current || current.nameStamp !== getNameBookStamp() || !onlyCarriedFieldsDiffer(current.basis, player) || !npcListUnchangedSince(current.npcRefs)) {
                 return null;
             }
             /* Phase 5, 5-1a: the week is still being prepared. Wait only when it is expected to be taken before the main
@@ -378,7 +382,7 @@ export const createWeekAheadClient = (
             clearSettle();
             const id = ++seq;
             // The next week starts at once from the week just taken (no copy sent); it settles like any other.
-            if (post({ kind: 'continue', id })) current = { id, basis: onScreen, done: false, npcRefs: (NPC_DATABASE as unknown[]).slice(), settled: false, startedAt: Date.now() };
+            if (post({ kind: 'continue', id, nameBook: nameBookForWorker() })) current = { id, basis: onScreen, done: false, npcRefs: (NPC_DATABASE as unknown[]).slice(), settled: false, startedAt: Date.now(), nameStamp: getNameBookStamp() };
             else current = null;
         },
         abandon() {

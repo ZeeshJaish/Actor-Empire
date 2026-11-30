@@ -1,6 +1,7 @@
 import { AuditionOpportunity, BudgetTier, GameLanguage, Genre, IndustryContentFingerprint, IndustryProject, NewsItem, NpcVentureArchetype, NpcVentureState, Player, ProjectType, RoleType, StudioAiSlateCommitment, WorldState } from '../types';
 import { NPC_DATABASE, calculateProjectFameMultiplier } from './npcLogic';
 import { copyPersonKeepingFace } from './npcAvatar';
+import { originalPersonName } from './fictionalNames';
 import { calculateProjectPay, generateProjectDetails, generateProjectTitle, getEstimatedBudget } from './roleLogic';
 import { getEnabledGlobalCreatorSocialProfiles } from './youtubeLogic';
 import { getPlayerLanguage, t } from './i18n';
@@ -54,7 +55,8 @@ const getTalentPool = (player: Player) => {
         .filter(npc => npc.occupation === 'ACTOR' || npc.occupation === 'DIRECTOR');
 
     return merged
-        .filter((npc, idx, arr) => arr.findIndex(entry => entry.id === npc.id || entry.name.toLowerCase() === npc.name.toLowerCase()) === idx)
+        /* 22 Nov 2026 (phone book): the same person by the names the game gave, so a rename never changes who is in the pool */
+        .filter((npc, idx, arr) => arr.findIndex(entry => entry.id === npc.id || originalPersonName(entry.id, entry.name).toLowerCase() === originalPersonName(npc.id, npc.name).toLowerCase()) === idx)
         .map(npc => {
             // 21 Nov 2026: the same object a spread made, but a face not drawn yet stays undrawn (npcAvatar.ts)
             const person = copyPersonKeepingFace(npc) as typeof npc & { handle: string; followers: number; netWorth: number; stats: NonNullable<typeof npc.stats> };

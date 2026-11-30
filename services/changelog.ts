@@ -66,6 +66,67 @@ const patchEntry = (version: string, title = 'Patch & Stability'): ChangelogEntr
 );
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  /* 1.0.31 (2026-11-30): the week-speed update (a small v6 save, Week Ahead that keeps up, the week that waits on disk, the
+     "Processing your week" button), the phone book of names, and three fixes from players' saves (lost-actor contracts,
+     July 2026 careers that would not open, popups that would not close), and the series episodes (episode depth, joined 30 Nov
+     from `ae episode depth sandbox`). Numbers are from our Redmi test phone (a mid-range
+     Android, 30 Nov). Zeesh: tell what we solved, and what the next speed step brings. Player-facing only. */
+  changelogEntry(
+    '1.0.31',
+    'The Week-Speed Update',
+    'MINOR',
+    'December 2026',
+    'Weeks are much faster on big careers, every episode of a new series earns its own rating, and you can rename anyone in the industry.',
+    [
+      {
+        heading: 'Faster weeks',
+        items: [
+          'Big careers play their weeks up to 40% faster. On our mid-range Android test phone, a big streaming career went from about 28 to about 18 seconds a week, and our biggest test career from about 65 to under 40.',
+          'Read your week before you tap. While you read, the game prepares the next week in the background, and a prepared week opens in under a second.',
+          'Close the game after a prepared week and it is still ready when you come back.',
+          'Your save is much smaller, so saving a week takes less time and less memory.',
+          'Age Up now shows "Processing your week…" with a moving line, so you always see that the week is on its way.',
+        ],
+      },
+      {
+        heading: 'Coming next',
+        items: [
+          'One more speed step. Markets where you have no money will update in turns, never more than 4 weeks behind, while everything you own stays exact every week. Actors and smaller studios should see their weeks get noticeably faster again.',
+        ],
+      },
+      {
+        heading: 'Series with real episodes',
+        items: [
+          'Every episode of a new series gets its own rating, shaped by its script: the pilot, the big episodes, the quieter story episodes and the finale.',
+          'The episode budget bars show what each episode\'s script asks for (the dashed line). Big episodes need the money; starve them and they look cheap.',
+          'Cut too many corners at once and critics pan the season. Leave the bars as they are and your season rates just as before.',
+          'IMDb shows one line under a notable episode: why it landed, or why it fell flat.',
+        ],
+      },
+      {
+        heading: 'Names',
+        items: [
+          'Settings → Gameplay → Names: rename any actor, director, writer, crew member or musician.',
+          'A new name shows in every career on your phone, and Reset puts the original name back.',
+        ],
+      },
+      {
+        heading: 'Fixes from your saves',
+        items: [
+          'Signed actors lost by an older version now say "Actor left the industry", and their weekly upkeep stops.',
+          'Careers from July 2026 that would not open now open again.',
+          'Popups that would not close on big streaming careers now close.',
+        ],
+      },
+    ],
+    [
+      { icon: 'SPARKLES', title: 'Up to 40% faster', text: 'Big careers play their weeks much faster.' },
+      { icon: 'STREAMING', title: 'Read, then tap', text: 'A prepared week opens in under a second.' },
+      { icon: 'FILM', title: 'Episodes that matter', text: 'Big episodes need money. Cut corners, get panned.' },
+      { icon: 'NEWS', title: 'Rename anyone', text: 'Settings → Gameplay → Names.' },
+    ],
+    'One more speed step is on the way. Thank you for every report.',
+  ),
   /* 1.0.30 (2026-11-20): the crash fix (the game closing at the start menu on big careers), save backup and move on
      iPhone, the first part of the faster week, and the 20 Nov player reports (Hotfix 4). Player-facing only. */
   changelogEntry(

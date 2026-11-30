@@ -2473,9 +2473,19 @@ export interface AudienceReception {
     quotes: AudienceReactionQuote[];
 }
 
+/** Episode depth (30 Nov 2026): what the script made of an episode */
+export type EpisodeKind = 'PILOT' | 'OPENER' | 'BIG' | 'STORY' | 'LIGHT' | 'FINALE';
+/** Episode depth: why a notable episode came out as it did, for the one line under it */
+export type EpisodeWhy =
+    | 'BIG_CHEAP' | 'BIG_DELIVERED' | 'PILOT_SHORT' | 'BOTTLE_HELD' | 'BOTTLE_FLAT'
+    | 'FILLER' | 'SAG' | 'FINALE_PAYOFF' | 'FINALE_LETDOWN';
+
 export interface EpisodeRating {
     episode: number;
     rating: number;
+    /** episode depth: only seasons that premiered after it began */
+    kind?: EpisodeKind;
+    why?: EpisodeWhy;
 }
 
 export interface SeasonEpisodeRatings {
@@ -2485,6 +2495,10 @@ export interface SeasonEpisodeRatings {
     verdict: 'AWESOME' | 'GREAT' | 'GOOD' | 'REGULAR' | 'BAD' | 'GARBAGE';
     /** B19: a weekly season still coming out (only the aired episodes are in `episodes`) */
     airing?: { aired: number; total: number };
+    /** episode depth: the rating the season's quality gave before its episodes moved it */
+    depthBase?: number;
+    /** episode depth: two or more money mistakes stacked, and the season was panned */
+    depthPanned?: boolean;
 }
 
 export interface PosterElement {
@@ -2916,6 +2930,10 @@ export interface ProjectDetails {
     pacingLive?: boolean;
     /** #274: this season's money, episode by episode, in any units. Set from the bars in Setup. */
     episodeBudgetShares?: number[];
+    /** episode depth: the script's plot, characters, dialogue and pacing, kept from greenlight */
+    scriptAttributes?: ScriptAttributes;
+    /** episode depth: the season's map as the bars showed it at greenlight (big, light...), so the premiere reads the same one */
+    episodeDepthKinds?: EpisodeKind[];
     episodes?: number;
     tone?: number; // 0 = Practical, 100 = CGI
     visualStyle?: 'REALISTIC' | 'STYLISTIC' | 'GRITTY' | 'VIBRANT';

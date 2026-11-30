@@ -2,7 +2,7 @@ import type { Player } from '../../types';
 import { NPC_DATABASE } from '../npcLogic';
 import { prepareProcessedWeekForUi } from '../playerUiState';
 import { restoreNpcDatabase, runWeekAhead, WeekAheadCancelled, type NpcDatabaseSnapshot, type WeekAheadPortraitRequest, type WeekAheadResult } from './weekAheadEngine';
-import type { WeekAheadStageRequest, WeekAheadToMain, WeekAheadToWorker, WeekAheadWriteRequest } from './weekAheadProtocol';
+import type { WeekAheadNameBook, WeekAheadStageRequest, WeekAheadToMain, WeekAheadToWorker, WeekAheadWriteRequest } from './weekAheadProtocol';
 import { adoptIssuedManifest } from '../saveIntegrity';
 import { getVerifiedLiveSave, installOwnCopyV6Writer, promoteStagedGameData, saveVerifiedGameData, setVerifiedLiveSave, stageVerifiedGameData } from '../storage';
 import { exportSaveWriteRecord, importSaveWriteRecord } from '../saveWriteLimits';
@@ -11,6 +11,7 @@ import type { StagedSaveGeneration } from '../saveGenerations';
 import { careerTableTransfer, checkedSentPatches, isCareerPatchTable, type SentCareerPatches } from './careerPatch';
 import { reopenWeekOf } from './reopenWeek';
 import { APP_DISPLAY_VERSION } from '../appVersion';
+import { getNameBookStamp, useNameBookFromMainThread } from '../nameBook';
 
 /* Week Ahead worker (2026-11-12): holds one private copy of the open career and prepares its next week while
    the player reads the current one. Only the newest request is worked on; an older one stops at its next step.
@@ -47,6 +48,8 @@ export const startWeekAheadWorker = (
     /* Phase 2b (2026-11-19): the main thread's format 2 writers for this session (off when it sends none) */
     setSaveWriterConfig(init.writers);
     installOwnCopyV6Writer();
+    /* 22 Nov 2026 (NPC names): the main thread's phone book first, so this side's lists carry the same names */
+    useNameBookFromMainThread(init.nameBook?.names, init.nameBook?.formerNames);
     const mismatch = adoptMainNpcList(init.npcs);
     if (mismatch) { post({ kind: 'unusable', reason: mismatch }); return; }
 
@@ -158,7 +161,7 @@ export const startWeekAheadWorker = (
         const started = performance.now();
         importSaveWriteRecord(stage.key, stage.writeRecord);
         /* Phase 5, 5-1b: what else the week brought goes with it, when it may be used after the app opens again */
-        const stagedWeek = stage.reopen ? reopenWeekOf(result, APP_DISPLAY_VERSION) : null;
+        const stagedWeek = stage.reopen ? reopenWeekOf(result, APP_DISPLAY_VERSION, getNameBookStamp()) : null;
         const staging = stageVerifiedGameData(stage.key, result.player, result.manifest, stage.live, {
             needsRecoveryCheckpoint: result.needsRecoveryCheckpoint,
             ...(stagedWeek ? { stagedWeek } : {}),
@@ -194,11 +197,15 @@ export const startWeekAheadWorker = (
     };
 
     let pendingNpcs: unknown[] | null = null;
+    /* 22 Nov 2026 (NPC names): the book a request came with, put to work right before its week (after a stopped run
+       has put its list back) */
+    let pendingNameBook: WeekAheadNameBook | undefined;
     const pump = () => {
         if (running || !pending) return;
         if (writing > 0 && pending.input === 'CONTINUE') return; // goes on when the write has settled (holdWhileWriting)
         const job = pending;
         pending = null;
+        if (pendingNameBook) { useNameBookFromMainThread(pendingNameBook.names, pendingNameBook.formerNames); pendingNameBook = undefined; }
         if (pendingNpcs) {
             const mismatch = adoptMainNpcList(pendingNpcs);
             pendingNpcs = null;
@@ -260,6 +267,7 @@ export const startWeekAheadWorker = (
                     // A run still stopping puts the list back when it ends, so it is adopted after that (pump).
                     pendingNpcs = message.npcs;
                 }
+                pendingNameBook = message.nameBook;
                 pending = { id: message.id, input: message.kind === 'speculate' ? message.player : 'CONTINUE', settle: null };
                 // Older prepared weeks will not be taken: their staging (if any) just finishes and is forgotten.
                 for (const old of [...stagings.keys()]) if (old !== message.id) stagings.delete(old);

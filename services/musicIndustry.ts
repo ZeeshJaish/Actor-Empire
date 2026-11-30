@@ -250,6 +250,14 @@ const parseArtists = (): MusicArtist[] => {
 };
 
 export const MUSIC_ARTISTS: MusicArtist[] = parseArtists();
+/* 22 Nov 2026 (phone book): the player can rename the built-in artists, which changes stageName on this list. A face or
+   anything else seeded by an artist's name uses the original stage name, kept here before any rename. */
+const MUSIC_ARTIST_ORIGINAL_NAMES = new Map(MUSIC_ARTISTS.map(artist => [artist.id, artist.stageName]));
+/** The built-in artist's original stage name (generated artists: their own). */
+export const musicArtistOriginalName = (artist: Pick<MusicArtist, 'id' | 'stageName'>): string =>
+    MUSIC_ARTIST_ORIGINAL_NAMES.get(artist.id) ?? artist.stageName;
+/** The seed of an artist's generated face: always the original stage name. */
+export const musicArtistFaceSeed = musicArtistOriginalName;
 
 export const getMusicArtistCatalog = (world?: Pick<WorldState, 'musicIndustry'>): MusicArtist[] => {
     const generated = Array.isArray(world?.musicIndustry?.generatedArtists)

@@ -63,6 +63,10 @@ const flatRow = (row: any): any => {
         budget: row.budget ?? details.estimatedBudget,
         episodeBudgetShares: row.episodeBudgetShares ?? details.episodeBudgetShares,
         backgroundCastingPlan: row.backgroundCastingPlan || details.backgroundCastingPlan,
+        /* episode depth: the next season is the same show, so it keeps the look and the writing */
+        tone: row.tone ?? details.tone,
+        pacing: row.pacing ?? details.pacing,
+        scriptAttributes: row.scriptAttributes ?? details.scriptAttributes,
     };
 };
 
@@ -321,6 +325,9 @@ const buildNextProject = (input: {
         installmentNumber: installment,
         isOriginal: true,
         ...(shares ? { episodeBudgetShares: shares } : {}),
+        ...(row.tone !== undefined ? { tone: row.tone } : {}),
+        ...(row.pacing ? { pacing: row.pacing } : {}),
+        ...(row.scriptAttributes ? { scriptAttributes: row.scriptAttributes } : {}),
         backgroundCastingPlan: extras,
         hiddenStats: {
             qualityScore: Math.round(qualityScore),

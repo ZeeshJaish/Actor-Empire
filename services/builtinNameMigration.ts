@@ -1,5 +1,5 @@
 import type {Player} from '../types';
-import {BUILTIN_NAME_VERSION,builtinPersonNameForId,fictionalPersonName,fictionalProjectTitle,fictionalCharacterName,isProjectablePersonId,projectBuiltinPerson} from './fictionalNames';
+import {BUILTIN_NAME_VERSION,builtinPersonNameForId,satirePersonName,fictionalProjectTitle,fictionalCharacterName,isProjectablePersonId,projectBuiltinPerson} from './fictionalNames';
 import {BUILTIN_UNIVERSE_IDENTITIES} from './fictionalNameCatalog';
 
 const UNIVERSES = new Set(Object.keys(BUILTIN_UNIVERSE_IDENTITIES));
@@ -44,7 +44,8 @@ export const migrateBuiltinNames = (player: Player): Player => {
             || (typeof value.id==='string' && /^(famous_|uni_proj_|uni_offer_)/.test(value.id));
         if(project){
             for(const field of ['name','title','projectName']) if(typeof value[field]==='string' && !id) put(field,fictionalProjectTitle(value[field]));
-            if(typeof value.directorName==='string' && !value.directorId) put('directorName',fictionalPersonName(value.directorName));
+            /* 22 Nov 2026: the satire walk never reads the phone book (services/nameBookWalk.ts runs after it) */
+            if(typeof value.directorName==='string' && !value.directorId) put('directorName',satirePersonName(value.directorName));
             const characters=BUILTIN_UNIVERSE_IDENTITIES[value.universeId]?.characters;
             if(characters && Object.values(characters).includes(value.characterName)) put('characterName',fictionalCharacterName(value.characterName));
         }
@@ -81,7 +82,8 @@ export const migrateBuiltinNames = (player: Player): Player => {
         next.activeUniverseContract=visit(player.activeUniverseContract,{project:true});
     }
     const world:any={...player.world};
-    for(const field of ['projects','upcomingRivals','talentCareer','industryProductions','awardHistory']) {
+    /* version 3 (22 Nov 2026): NPC companies, rival studios and the opportunity market too (their owner names, by owner id) */
+    for(const field of ['projects','upcomingRivals','talentCareer','industryProductions','awardHistory','npcVentures','studios','streamingOpportunityMarket']) {
         if((player.world as any)[field]) world[field]=visit((player.world as any)[field]);
     }
     world.universes=Object.fromEntries(Object.entries(player.world.universes || {}).map(([id,universe])=>[id,UNIVERSES.has(id)?visit(universe,{universe:id}):universe]));

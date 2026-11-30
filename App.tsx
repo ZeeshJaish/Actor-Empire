@@ -97,7 +97,7 @@ import { createClientV6Writer } from './services/saveV6/clientWriter';
 import { setV6FailureListener } from './services/saveV6/client';
 import { compareAppVersions, findFlaggedVersionOffer, isRecoveryOfferAnswered, offerForFailedLoad, pointFromCopy, rememberRecoveryOfferAnswered, weeksLostByRestoring, type RecoveryPoint, type RecoveryReason } from './services/recoveryList';
 import { deliverDeveloperNotes } from './services/developerNotes';
-import { prepareExternalPlayerUpdateForUi, prepareProcessedWeekForUi, prepareTrustedMarketUpdateForUi } from './services/playerUiState';
+import { prepareExternalPlayerUpdateForUi, prepareProcessedWeekForUi, prepareQueuedEventAnswerForUi, prepareTrustedMarketUpdateForUi } from './services/playerUiState';
 import { applyIndustryMediaCampaignParticipation } from './services/industryWorld';
 import { yieldForWeekProcessingPaint } from './services/weekProcessingScheduler';
 import { describeWeekProcessingFailure } from './services/weekProcessingRecovery';
@@ -121,6 +121,9 @@ import { syncPlayerAfterWeek, type PostWeekSync } from './services/weekAhead/pos
 import { createWeekAheadBrowserWorker, createWeekAheadClient, type WeekAheadClient, type WeekAheadTake, type WeekAheadWriteOutcome } from './services/weekAhead/weekAheadClient';
 import { applyNpcChanges, type WeekAheadResult } from './services/weekAhead/weekAheadEngine';
 import { isReopenWeek, reopenWeekVerdict, type ReopenWeekVerdict } from './services/weekAhead/reopenWeek';
+import { getNameBookStamp } from './services/nameBook';
+import { takeQuickTapTip } from './services/quickTapTip';
+import { QuickTapTip } from './components/QuickTapTip';
 import { applyProjectPromotionAttribution } from './services/projectPromotionAttribution';
 import { quoteRealEstateSale } from './services/realEstateLogic';
 import {
@@ -1090,6 +1093,9 @@ export const App: React.FC = () => {
 
   // UI States
   const [toastMessage, setToastMessage] = useState<{title: string, subtext: string, tone?: 'warning'} | null>(null);
+  /* 30 Nov 2026 (Zeesh): the read-then-tap tip (services/quickTapTip.ts) */
+  const [quickTapTipOpen, setQuickTapTipOpen] = useState(false);
+  const closeQuickTapTip = useCallback(() => setQuickTapTipOpen(false), []);
   const [activePressEvent, setActivePressEvent] = useState<{ project: Commitment, questions: PressInteraction[] } | null>(null);
   const [showProtectionPrompt, setShowProtectionPrompt] = useState<{ partnerId: string, partnerName: string } | null>(null);
   const [isBottomNavVisible, setIsBottomNavVisible] = useState(true);
@@ -3392,7 +3398,7 @@ export const App: React.FC = () => {
               changeCount: changeCountRef.current, knownLiveWriteId: knownLiveWriteIdOf(key),
               staged: staged ? { ...staged, absoluteWeek: getAbsoluteWeek(staged.age, staged.week) } : null,
               career: { id: String(player.id ?? ''), absoluteWeek: getAbsoluteWeek(player.age, player.currentWeek) },
-              appVersion: APP_DISPLAY_VERSION,
+              appVersion: APP_DISPLAY_VERSION, nameStamp: getNameBookStamp(),
           });
           if (verdict !== 'OK' || !staged || !isReopenWeek(staged.stagedWeek)) {
               note({ used: false, verdict });
@@ -3850,6 +3856,14 @@ export const App: React.FC = () => {
                 ad: triggerAd ? 1 : 0,
                 quick_tap: readingMs !== null && readingMs >= 300 && readingMs <= 1000 ? 1 : 0,
             });
+            if (takeQuickTapTip({
+                weekAheadOn: Boolean(weekAhead), readingMs, preparedAtTap: aheadPreparedAtTap, reopenUsed,
+                weekMs: performance.now() - startedAt,
+                somethingElseShows: triggerAd || Boolean(medicalPromptToShow) || Boolean(babyNamingDue),
+            })) {
+                setQuickTapTipOpen(true);
+                trackGameEvent('quick_tap_tip_shown', { reading_ms: readingMs ?? 0, week_ms: Math.round(performance.now() - startedAt) });
+            }
         }
         lastWeekOnScreenAtRef.current = Date.now();
         if (aheadTaken) weekAhead?.committed(weekOnScreen);
@@ -4882,14 +4896,19 @@ export const App: React.FC = () => {
           };
           const receiptKey = eventRewardKey(currentSlot, String(sourcePlayer.id || sourcePlayer.name), resolvedEventId);
           if (currentSlot && receiptKey && readEventReward(receiptKey) !== null) {
-              const prepared = prepareExternalPlayerUpdateForUi(nextPlayer);
+              /* 24 Nov 2026: the light path (playerUiState prepareQueuedEventAnswerForUi), as below */
+              const prepared = prepareQueuedEventAnswerForUi(nextPlayer);
               setPlayer(prepared);
               void persistSlotSave(currentSlot, prepared, { rethrow: true, reason: 'LIFE_EVENT_RESOLUTION' }).then(
                   () => clearEventReward(receiptKey),
                   error => console.error('Could not save the recovered event ad reward:', error)
               );
           } else {
-              handleUpdatePlayer(nextPlayer);
+              /* 24 Nov 2026: a popup's answer comes from the live, already-migrated career: no full screen migration on the
+                 tap (it cost about 300 ms and 120 MB on a big career, then the save followed, and phones closed the game) */
+              const prepared = prepareQueuedEventAnswerForUi(nextPlayer);
+              if (isQuietPlayerUpdate(nextPlayer)) markQuietPlayerUpdate(prepared);
+              setPlayer(prepared);
           }
       } catch (error) {
           console.error('Queued event resolution failed:', error);
@@ -5182,7 +5201,10 @@ export const App: React.FC = () => {
 	              </div>
 	          </div>
 	      )}
-	      {toastMessage && (
+	      {quickTapTipOpen && gameStatus === 'PLAYING' && (
+          <QuickTapTip title={tr('app.quickTapTip.title')} text={tr('app.quickTapTip.text')} closeLabel={tr('app.quickTapTip.close')} onClose={closeQuickTapTip} />
+      )}
+      {toastMessage && (
 	          <div className="fixed top-[max(1.5rem,calc(env(safe-area-inset-top)+8px))] left-1/2 -translate-x-1/2 z-[60] bg-zinc-900 border border-zinc-700 text-white px-6 py-4 rounded-2xl shadow-2xl flex items-center gap-4 animate-in slide-in-from-top fade-in duration-300 min-w-[300px]">
 	              {toastMessage.tone === 'warning'
 	                  ? <div className="bg-amber-400 rounded-full p-1"><AlertTriangle size={20} className="text-black" strokeWidth={3}/></div>

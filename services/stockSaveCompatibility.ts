@@ -1,5 +1,52 @@
 import type { Player, PortfolioItem, Stock } from '../types';
-import { getStockMarketCapCeiling } from './stockLogic';
+import { getStockMarketCapCeiling, getStockOutstandingShares } from './stockLogic';
+
+/** One adopted share count, kept in flags.legacyStockCountRepairs so the original register can always be traced. */
+export interface LegacyStockCountRepair {
+    version: 1;
+    originalCount: string;
+    adoptedCount: number;
+    heldShares: number;
+}
+
+/** Old saves: adopt the share count the game has read for them since 1.0.22 (23 Nov 2026, a player's blocked career).
+ *  Game versions from 23 June to 13 July 2026 stored 1 for a company whose save had no count yet, and their share issues
+ *  added at least one share, so a career saved then carries counts like 1 or 2 (Apple: 2 instead of 15.3 billion).
+ *  Every version since 1.0.22 reads such a count as the catalog count (and since 1.0.24 a count above the issuance
+ *  ceiling as the ceiling); 1.0.22-1.0.25 also re-saved it that way. A career that skipped those versions still holds the
+ *  old number, and since 1.0.26 inspectStockSaveCompatibility refused to open it ("inconsistent stock register").
+ *  Here the stored count becomes the count today's game already reads (getStockOutstandingShares), so ownership, prices
+ *  and money stay exactly what the game computes from it. Holdings, costs and cash are never touched. Only counts the open
+ *  check would refuse are adopted, so every career that already opened opens exactly as before. Nothing changes when a
+ *  holding would not fit inside that count, or for a duplicated holding: those stay refused by the inspection below. */
+export const adoptLegacyStockCounts = <T extends Pick<Partial<Player>, 'stocks' | 'portfolio'>>(
+    input: T,
+): { input: T; repairs: Record<string, LegacyStockCountRepair> } => {
+    if (!Array.isArray(input.stocks)) return { input, repairs: {} };
+    const held = new Map<string, number>();
+    for (const position of Array.isArray(input.portfolio) ? input.portfolio : []) {
+        if (!position || typeof position !== 'object') continue;
+        const id = String(position.stockId || '');
+        held.set(id, (held.get(id) || 0) + Math.max(0, Number(position.shares) || 0));
+    }
+    const repairs: Record<string, LegacyStockCountRepair> = {};
+    const stocks = input.stocks.map(stock => {
+        if (!stock || typeof stock !== 'object' || Array.isArray(stock) || stock.outstandingShares === undefined) return stock;
+        const id = String(stock.id || '');
+        const raw = Number(stock.outstandingShares);
+        /* the same reading as migrateStocksForSave's normalizeStock, which the open check compares against */
+        const read = getStockOutstandingShares({ id, outstandingShares: Math.max(1, Math.round(Number(stock.outstandingShares || 0))) });
+        if (raw === read) return stock;
+        const heldShares = held.get(id) || 0;
+        /* a blank or zero count nobody holds always opened (it is the catalog count): it stays exactly as it was */
+        if (!(raw > 0) && heldShares <= 0) return stock;
+        if (!id || repairs[id] || !Number.isSafeInteger(read) || read <= 0 || heldShares > read
+            || read / 100 > getStockMarketCapCeiling({ ...stock, id })) return stock;
+        repairs[id] = { version: 1, originalCount: String(stock.outstandingShares), adoptedCount: read, heldShares };
+        return { ...stock, outstandingShares: read };
+    });
+    return Object.keys(repairs).length ? { input: { ...input, stocks }, repairs } : { input, repairs };
+};
 
 export interface StockSaveIssue {
     stockId: string;

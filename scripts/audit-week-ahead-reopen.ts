@@ -174,7 +174,7 @@ const main = async () => {
             on: true, firstWeekOfOpen: true, slot: 2,
             openedClean: { slot: 2, changeCount: 7, liveWriteId: 'L1' }, changeCount: 7, knownLiveWriteId: 'L1',
             staged: { basisWriteId: 'L1', liveWriteId: 'L1', careerId: 'player-1', absoluteWeek: 2000, appVersion: '1.0.30', stagedWeek: week },
-            career: { id: 'player-1', absoluteWeek: 1999 }, appVersion: '1.0.30',
+            career: { id: 'player-1', absoluteWeek: 1999 }, appVersion: '1.0.30', nameStamp: '',
         });
         check('D0 everything right: the week is used', reopen.reopenWeekVerdict(base()) === 'OK');
         const cases: Array<[string, (f: any) => void, string]> = [
@@ -190,6 +190,8 @@ const main = async () => {
             ['a staged week of another app version', f => { f.staged.appVersion = '1.0.29'; }, 'OTHER_VERSION'],
             ['other outputs of another app version', f => { f.staged.stagedWeek = { ...week, appVersion: '1.0.29' }; }, 'OTHER_VERSION'],
             ['this app is another version', f => { f.appVersion = '1.0.31'; }, 'OTHER_VERSION'],
+            ['a name was changed since the week was made', f => { f.nameStamp = 'book-2'; }, 'OTHER_NAMES'],
+            ['the week was made with a book that is gone now', f => { f.staged.stagedWeek = { ...week, nameStamp: 'book-1' }; }, 'OTHER_NAMES'],
             ['staged on another commit', f => { f.staged.basisWriteId = 'L0'; }, 'OTHER_BASIS'],
             ['the live commit on disk is another one', f => { f.staged.liveWriteId = 'L9'; }, 'OTHER_BASIS'],
             ['another career', f => { f.staged.careerId = 'player-2'; }, 'OTHER_CAREER'],

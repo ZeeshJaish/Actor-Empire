@@ -100,7 +100,9 @@ export const summarizeEpisodeRatings = (ratings: SeasonEpisodeRatings[]) => {
         bestEpisode,
         weakestEpisode,
         episodeCount: episodes.length,
-        weakEpisodeCount: episodes.filter(episode => episode.rating < 6.2).length,
+        /* episode depth (30 Nov 2026): in a good season (7+) only a deep fall, 2 points under it, counts as weak, so one bad
+           hour does not sink a good show. Seasons under 7 and every older season read exactly as before. */
+        weakEpisodeCount: episodes.filter(episode => episode.rating < 6.2 && (averageRating < 7 || episode.rating <= averageRating - 2)).length,
         eliteEpisodeCount: episodes.filter(episode => episode.rating >= 9).length,
     };
 };

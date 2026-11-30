@@ -251,7 +251,8 @@ export const createFamousOpportunity = (def: FamousProjectDef, roleType: RoleTyp
         releaseStrategy: isTV ? 'STREAMING_ONLY' : 'THEATRICAL',
         visibleHype: 'HIGH',
         hiddenStats: hidden,
-        directorName: def.director,
+        /* 22 Nov 2026 (phone book): the director's book name, when the player renamed them */
+        directorName: fictionalPersonName(def.director),
         visibleDirectorTier: t(language, 'services.famousProject.visible.director.legend'),
         visibleScriptBuzz: t(language, 'services.famousProject.visible.script.masterpiece'),
         visibleCastStrength: t(language, 'services.famousProject.visible.cast.iconic'),
@@ -322,7 +323,7 @@ export const generateCameoOffer = (player: Player): { opportunity: AuditionOppor
     opp.config = { ...opp.config, label: t(language, 'services.famousProject.role.cameo'), difficulty: 20, energyCost: 10, expGain: 20 };
 
     const messageText = t(language, 'services.famousProject.cameo.message', {
-        director: project.director,
+        director: fictionalPersonName(project.director),
         title: project.title
     });
 

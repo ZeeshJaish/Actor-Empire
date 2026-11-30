@@ -73,6 +73,7 @@ import { EpisodeNamesCard } from '../../../components/EpisodeNamesEditor';
 import { finalizeOriginalCommission, type OriginalWizardMode } from '../../../services/originalsCommission';
 import { buildOriginalBill, canStudioOfferLicence, getOriginalEpisodeScale, scaleOriginalBudget, type OriginalDealKind } from '../../../services/originalsDeal';
 import { compactEpisodeShares, evenEpisodeShares, getSeasonShape, getStudioSeasonShares, SEASON_SHAPE_NAMES } from '../../../services/originalsEpisodeBudget';
+import { getAskMatchedShares, getEpisodeKinds } from '../../../services/episodeDepth';
 import { CommissionDealStep, CommissionGoStep, CommissionMoment } from '../../../components/originals/CommissionDealAndGo';
 import { EpisodeBudgetBars } from '../../../components/originals/EpisodeBudgetBars';
 import { getOutsideQualitySwing, getStudioQualityEdge } from '../../../services/originalsStudios';
@@ -2802,6 +2803,7 @@ export const GreenlightWizard: React.FC<GreenlightWizardProps> = ({ originalComm
             studioTalentRoster,
             /* #301: a season nobody laid out stays as it always was */
             episodeShares: commissionIsSeries && (originalCommission || episodeShares) ? compactEpisodeShares(commissionEpisodeShares) : undefined,
+            episodeKinds: commissionIsSeries ? episodeDepthMap?.kinds : undefined,
             findLocation,
             getCrewData,
             getInHouseFame,
@@ -3317,6 +3319,16 @@ export const GreenlightWizard: React.FC<GreenlightWizardProps> = ({ originalComm
                 ? getStudioSeasonShares(originalCommission.studioCard.style, seasonEpisodes)
                 : evenEpisodeShares(seasonEpisodes))
         : [];
+    /* episode depth (30 Nov 2026): what each episode's script asks for, drawn behind the bars; display only, the bars start as they did */
+    const episodeDepthMap = useMemo(() => {
+        if (!commissionIsSeries || !selectedScript) return null;
+        const depthInput = {
+            seed: String(selectedScript.id), season: Number(selectedScript.installmentNumber) || 1, episodes: seasonEpisodes,
+            pacing, scriptQuality: Number(selectedScript.quality) || 50, genre: String(selectedScript.genres?.[0] || ''),
+            format: selectedScript.format, tone,
+        };
+        return { asks: getAskMatchedShares(depthInput), kinds: getEpisodeKinds(depthInput) };
+    }, [commissionIsSeries, selectedScript, seasonEpisodes, pacing, tone]);
     const billInput = { ...budgetBreakdown, musicBudget };
     const commissionBuyBill = originalCommission ? buildOriginalBill(billInput, originalCommission.episodes, originalCommission.way === 'OWN_STUDIO' ? 0 : originalCommission.feePercent, 'BUY') : null;
     const commissionLicenceBill = originalCommission && originalCommission.way !== 'OWN_STUDIO' ? buildOriginalBill(billInput, originalCommission.episodes, originalCommission.feePercent, 'LICENCE') : null;
@@ -3492,6 +3504,8 @@ export const GreenlightWizard: React.FC<GreenlightWizardProps> = ({ originalComm
                             studioName={lockedStudioName}
                             shares={commissionEpisodeShares}
                             total={commissionBuyBill?.making || 0}
+                            asks={episodeDepthMap?.asks}
+                            kinds={episodeDepthMap?.kinds}
                         />
                     )}
                 </LockedShell>
@@ -3846,6 +3860,8 @@ export const GreenlightWizard: React.FC<GreenlightWizardProps> = ({ originalComm
                                     shares={commissionEpisodeShares}
                                     total={originalCommission ? commissionBill?.making || 0 : budgetBreakdown.total + musicBudget}
                                     onChange={setEpisodeShares}
+                                    asks={episodeDepthMap?.asks}
+                                    kinds={episodeDepthMap?.kinds}
                                 />
                             )}
                             <GreenlightArtDirectionSection

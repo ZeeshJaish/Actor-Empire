@@ -21,8 +21,7 @@ import type {
     Script,
     StoryCompass,
     Universe,
-    UniverseId,
-} from '../../../types';
+    UniverseId, EpisodeKind } from '../../../types';
 import { calculateProjectFameMultiplier } from '../../../services/npcLogic';
 import { calculateCastDepthScore, getPhaseDuration } from '../../../services/roleLogic';
 import {
@@ -110,6 +109,8 @@ export interface BuildGreenlightProjectInput {
     episodeNames?: { set: number; custom: Record<string, string> };
     /** #286: this season's money by episode, from the Commission page */
     episodeShares?: number[];
+    /** episode depth: the map the bars showed */
+    episodeKinds?: EpisodeKind[];
     equipmentChoices: Record<string, string>;
     lockedStreamingFunding?: LockedStreamingFunding | null;
     isPrimaryStudio: boolean;
@@ -165,6 +166,7 @@ export const buildGreenlightProject = ({
     pacing,
     episodeNames,
     episodeShares,
+    episodeKinds,
     equipmentChoices,
     lockedStreamingFunding,
     isPrimaryStudio,
@@ -518,6 +520,8 @@ export const buildGreenlightProject = ({
             projectDetails: {
                 title: selectedScript.title,
                 sourceScriptId: selectedScript.id,
+                /* episode depth: the plot, characters, dialogue and pacing decide a season's big and light episodes */
+                ...(selectedScript.attributes ? { scriptAttributes: selectedScript.attributes } : {}),
                 writerId: selectedScript.writerId || undefined,
                 writerName: creditedWriterName,
                 writerSkill: creditedWriterSkill,
@@ -637,6 +641,7 @@ export const buildGreenlightProject = ({
                 pacing: pacing,
                 pacingLive: true,
                 ...(episodeShares?.length ? { episodeBudgetShares: episodeShares } : {}),
+                ...(episodeKinds?.length ? { episodeDepthKinds: episodeKinds } : {}),
                 ...(resolveProjectType(selectedScript.projectType, (selectedScript as any).type, (selectedScript as any).projectDetails?.type) === 'SERIES' ? {
                     episodeNameSeed: selectedScript.id,
                     episodeNameSet: episodeNames?.set || undefined,

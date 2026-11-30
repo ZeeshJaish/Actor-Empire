@@ -1,4 +1,4 @@
-import {canonicalPersonName,fictionalHandle,fictionalPersonName,projectBuiltinPerson} from './fictionalNames';
+import {canonicalPersonName,fictionalHandle,projectBuiltinPerson,renamedHandle,satirePersonName,shownPersonName} from './fictionalNames';
 
 // ... existing imports
 import { NPCActor, NPCTier, NPCPrestige, Player, InstaPost, InstaPostType, InteractionType, Genre, Gender, ActorTrait, MusicArtist, GameLanguage } from '../types';
@@ -7,7 +7,7 @@ import { MOD_TALENT_SUPPLEMENT_ROWS } from './modTalentSupplement';
 import { getInstagramPostComments, getInstagramPresetCaption } from './instagramLogic';
 import { getPlayerLanguage, t } from './i18n';
 import { ALL_GENRES, hydrateGenreXP } from './genreCatalog';
-import { MUSIC_ARTISTS } from './musicIndustry';
+import { MUSIC_ARTISTS, musicArtistFaceSeed } from './musicIndustry';
 import { INVESTOR_LEADERSHIP_POOL, PROJECT_INVESTORS, investorOwnerNpcId, investorOwnerNpcIdFromName } from './projectInvestors';
 import { CREW_PROFESSIONALS } from './crewMarket';
 import { STREAMING_EXECUTIVE_CANDIDATES } from './streamingCompany';
@@ -144,13 +144,15 @@ const createInvestorOwnerNPC = ({
     const gender = investorOwnerGender(canonicalPersonName(name));
     const netWorth = Math.max(5_000_000, Math.round(cashCapacity * 2.4));
     const tier = investorOwnerTier(cashCapacity);
+    /* 22 Nov 2026 (phone book): the face seed is fixed when the person is made, never read again from a name */
+    const faceSeed = canonicalPersonName(name);
     return faceOnCreation({
         id,
         name,
         handle: `@${name.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 22) || id}`,
         gender,
         /* 21 Nov 2026: drawn when first read, not at load (services/npcAvatar.ts drawLazyFace) */
-        get avatar() { return drawLazyFace(this, gender, canonicalPersonName(name)); },
+        get avatar() { return drawLazyFace(this, gender, faceSeed); },
         set avatar(value: string) { keepFace(this, value); },
         tier,
         prestigeBias: tags.includes('prestige') || tags.includes('legacy') ? 'PRESTIGE' : tags.includes('commercial') || tags.includes('global') ? 'COMMERCIAL' : 'MIXED',
@@ -205,13 +207,15 @@ export const createInvestorOwnerNPCs = (): NPCActor[] => {
 export const createNPCFromMusicArtist = (artist: MusicArtist, idOverride?: string): NPCActor => {
     const gender = musicArtistGenderToNpcGender(artist.gender);
     const filmGenre = MUSIC_GENRE_TO_FILM_GENRE[artist.genre] || MUSIC_GENRE_TO_FILM_GENRE[artist.subgenre] || 'DRAMA';
+    /* 22 Nov 2026 (phone book): the face comes from the artist's original stage name, fixed now */
+    const faceSeed = musicArtistFaceSeed(artist);
     return faceOnCreation({
         id: idOverride || `music_npc_${artist.id}`,
         name: artist.stageName,
         handle: `@${artist.stageName.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 24) || artist.id}`,
         gender,
         /* 21 Nov 2026: drawn when first read, not at load (services/npcAvatar.ts drawLazyFace) */
-        get avatar() { return drawLazyFace(this, gender, artist.stageName); },
+        get avatar() { return drawLazyFace(this, gender, faceSeed); },
         set avatar(value: string) { keepFace(this, value); },
         tier: musicArtistTierToNpcTier(artist.fameTier),
         prestigeBias: artist.soundtrackFitTags.includes('prestige') || artist.genre === 'Classical' || artist.genre === 'Jazz' ? 'PRESTIGE' : artist.fameTier === 'SUPERSTAR' || artist.fameTier === 'LEGEND' ? 'COMMERCIAL' : 'MIXED',
@@ -699,14 +703,20 @@ const createNPCFromCeleb = (celeb: RealCeleb, id: string): NPCActor => {
     else if (celeb.tier === 'ESTABLISHED') fame = 60 + Math.random() * 25;
     else fame = 30 + Math.random() * 30;
 
+    const faceSeed = celeb.name;
+    const satireName = satirePersonName(celeb.name);
+    /* 22 Nov 2026 (phone book): a person made after the book is set gets its name by id (pack actors are made when a
+       career turns a pack on); the handle follows only an automatic one */
+    const shownName = shownPersonName(id, satireName);
+    const satireHandle = celeb.handle ? fictionalHandle(celeb.name, celeb.handle) : celeb.handle;
     return faceOnCreation({
         id,
         // Real people appear under their satire stand-in; the portrait stays seeded by the real name so faces never change.
-        name: fictionalPersonName(celeb.name),
-        handle: celeb.handle ? fictionalHandle(celeb.name, celeb.handle) : celeb.handle,
+        name: shownName,
+        handle: satireHandle && shownName !== satireName ? renamedHandle([satireName, celeb.name], shownName, satireHandle) : satireHandle,
         gender: celeb.gender,
         /* 21 Nov 2026: drawn when first read, not at load (services/npcAvatar.ts drawLazyFace) */
-        get avatar() { return drawLazyFace(this, celeb.gender, celeb.name); },
+        get avatar() { return drawLazyFace(this, celeb.gender, faceSeed); },
         set avatar(value: string) { keepFace(this, value); },
         tier: celeb.tier,
         prestigeBias: celeb.bias,
@@ -760,7 +770,7 @@ const packRowsOf = (packId: string): PackCatalogueRow[] => {
     const made = pack
         ? GLOBAL_TALENT_EXPANSION
             .filter(actor => actor.country === pack.country)
-            .map((celeb, idx) => ({ id: `mod_actor_${pack.id}_${idx}`, name: fictionalPersonName(celeb.name), celeb }))
+            .map((celeb, idx) => ({ id: `mod_actor_${pack.id}_${idx}`, name: satirePersonName(celeb.name), celeb }))
         : [];
     packCatalogueRows.set(packId, made);
     return made;
@@ -773,6 +783,14 @@ export const createGlobalActorPackNPCs = (packId: string): NPCActor[] => (
 /** Only the profiles `isMissing(id, issued name)` asks for, in catalogue order (it is asked once per row, in that order). */
 export const createMissingGlobalActorPackNPCs = (packId: string, isMissing: (id: string, name: string) => boolean): NPCActor[] => (
     packRowsOf(packId).filter(row => isMissing(row.id, row.name)).map(row => createNPCFromCeleb(row.celeb, row.id))
+);
+
+/** 22 Nov 2026 (phone book): a pack's people as plain rows (id, the shown satire name, the real name, gender), with no
+ *  person made, so listing them draws no face and queues none. The same ids and names createGlobalActorPackNPCs gives
+ *  without a book. */
+export const getGlobalActorPackPeopleRows = (packId: string): Array<{ id: string; name: string; realName: string; gender: Gender; country: string; handle?: string }> => (
+    packRowsOf(packId).map(({ id, name, celeb }) => ({ id, name, realName: celeb.name, gender: celeb.gender, country: celeb.country,
+        ...(celeb.handle ? { handle: fictionalHandle(celeb.name, celeb.handle) } : {}) }))
 );
 
 export const getEnabledGlobalActorPackIds = (player?: Pick<Player, 'flags'>): string[] => {
@@ -987,6 +1005,11 @@ export const STREAMING_EXECUTIVE_NPCS: NPCActor[] = STREAMING_EXECUTIVE_CANDIDAT
 
 // GLOBAL DB (Initialized once in app)
 export const NPC_DATABASE = [...generateNPCs(), ...CREW_PROFESSIONALS, ...STREAMING_EXECUTIVE_NPCS, ...WRITER_NPC_LIBRARY].map(projectBuiltinPerson);
+/* 22 Nov 2026 (phone book): every built-in person's name and handle as the game gave them, kept before any rename
+   (services/nameBook.ts renames people on this list in place and puts these back on a reset). */
+const NPC_ORIGINAL_NAMES = new Map(NPC_DATABASE.map(npc => [npc.id, { name: npc.name, handle: npc.handle }] as const));
+/** The name (and handle) a built-in person had when the game code loaded, or undefined for anyone else. */
+export const getBuiltinOriginalNpcName = (id: string): { name: string; handle?: string } | undefined => NPC_ORIGINAL_NAMES.get(id);
 
 // --- TALENT AVAILABILITY LOGIC ---
 

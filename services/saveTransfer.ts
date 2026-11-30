@@ -16,6 +16,7 @@ import {
 } from './mediaStorage';
 import type { Player } from '../types';
 import { createHmacSha256Stream, createSha256Stream, type ByteHashStream } from './sha256Fallback';
+import { initNameBook } from './nameBook';
 
 const ARCHIVE_FORMAT = 'actor-empire-save-transfer';
 const ARCHIVE_FORMAT_VERSION = 1;
@@ -726,6 +727,9 @@ export const importSignedSaveArchiveFromFile = async (options?: SaveTransferImpo
     mediaRecords = 0;
   }
   await restoreActorEmpireLocalStorage(archive.payload.localStorage);
+  /* 22 Nov 2026 (NPC names): the phone book travels with the other actorEmpire keys; read it again now, so the moved
+     careers show the names they were moved with (each is brought up to it when it opens) */
+  try { initNameBook(); } catch { /* the game's own names */ }
   reportProgress(options, 'DONE', 'Save transfer restored.');
   return {
     ...getArchiveSummary(entries.map(entry => ({ key: entry.currentKey, value: entry.player }))),

@@ -8,9 +8,12 @@ import { App } from './App';
 import { bootstrapFirebase, installGlobalTelemetryHandlers, noteReactComponentStack, recordNonFatal, trackGameEvent } from './services/firebaseService';
 import { drawIdleFaces, endLazyFaceLoading, loadKeptFaces } from './services/npcAvatar';
 import { markSelfReload } from './services/sessionBreadcrumb';
+import { initNameBook } from './services/nameBook';
 
 // 21 Nov 2026 (boot freeze): the game code has loaded; people made from now on draw their face at once, as before
 endLazyFaceLoading();
+// 22 Nov 2026 (NPC names): the phone book, before any career opens (a broken book is set aside; the game's names show)
+try { initNameBook(); } catch { /* the game's own names */ }
 
 installHorizontalRailDrag(document);
 

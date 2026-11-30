@@ -2,7 +2,7 @@ import { squeezeFinalRating } from "./finalCut";
 import { ratingFromQuality } from './titleRating';
 import { inferSeasonNumber } from './episodeRatings';
 import { getSeriesBaseTitle } from './seriesIdentity';
-import {canonicalPersonName} from './fictionalNames';
+import {bookNameForName,canonicalPersonName,satirePersonName} from './fictionalNames';
 import { resolveCareerOfferRole } from './actorCareerBalance';
 import { quoteActorBackend } from './actorOfferTerms';
 import { completeOfferedCinemaCast } from './boxOffice/boxOfficeInputs';
@@ -753,7 +753,11 @@ export const generateProjectDetails = (tier: BudgetTier, type: ProjectType, used
     
     const dirFirst = ['Christopher', 'Greta', 'Steven', 'Martin', 'Quentin', 'Sofia', 'Wes', 'James', 'Denis', 'Chloe'];
     const dirLast = ['Nolan', 'Gerwig', 'Spielberg', 'Scorsese', 'Tarantino', 'Coppola', 'Anderson', 'Cameron', 'Villeneuve', 'Zhao'];
-    const directorName = `${pick(dirFirst)} ${pick(dirLast)}`;
+    /* 22 Nov 2026: the pools can make a real director's exact name ("Steven Spielberg"); it shows as the game's name for
+       that director (the satire stand-in), or the player's book name. Any other pairing is a made-up name, as drawn.
+       The casting style reads canonicalPersonName, so it is the same either way. */
+    const drawnDirectorName = `${pick(dirFirst)} ${pick(dirLast)}`;
+    const directorName = bookNameForName(drawnDirectorName) || satirePersonName(drawnDirectorName);
 
     const isStreamingStudio = ['NETFLIX', 'APPLE_TV', 'DISNEY_PLUS', 'HULU', 'YOUTUBE'].includes(studio.id);
     const releaseStrategy: ReleaseStrategy = (type === 'SERIES' || isStreamingStudio) ? 'STREAMING_ONLY' : 'THEATRICAL';
@@ -1567,7 +1571,7 @@ export const generateSequelOffer = (original: ActiveRelease, player: Player): Ne
         reservedMarketingBudget: undefined, marketingBudgetSpent: undefined,
         totalCampaignSpend: undefined, marketingChannelAllocations: undefined,
         episodeRatings: undefined,
-        episodeNameSeed: undefined, episodeNameSet: undefined, customEpisodeNames: undefined, episodeBudgetShares: undefined,
+        episodeNameSeed: undefined, episodeNameSet: undefined, customEpisodeNames: undefined, episodeBudgetShares: undefined, episodeDepthKinds: undefined,
         title: newTitle,
         subtype: 'SEQUEL',
         franchiseId: original.projectDetails.franchiseId || original.id,
@@ -1631,7 +1635,7 @@ export const generateRenewalOffer = (original: ActiveRelease, player: Player): N
         reservedMarketingBudget: undefined, marketingBudgetSpent: undefined,
         totalCampaignSpend: undefined, marketingChannelAllocations: undefined,
         episodeRatings: undefined,
-        episodeNameSeed: undefined, episodeNameSet: undefined, customEpisodeNames: undefined, episodeBudgetShares: undefined,
+        episodeNameSeed: undefined, episodeNameSet: undefined, customEpisodeNames: undefined, episodeBudgetShares: undefined, episodeDepthKinds: undefined,
         title: newTitle,
         subtype: 'SEQUEL', // Treat as sequel/continuation in the system
         franchiseId: original.projectDetails.franchiseId || original.id,

@@ -28,6 +28,7 @@ import type {
 import { createDeterministicRng } from '../deterministicRandom';
 import { getAbsoluteWeek } from '../legacyLogic';
 import { NPC_DATABASE } from '../npcLogic';
+import { originalPersonName } from '../fictionalNames';
 import { STREAMING_EXECUTIVE_CANDIDATES } from '../streamingCompany';
 import { STREAMING_RIVAL_TEMPLATES } from '../streamingCompetitiveWorld';
 import { PLATFORMS } from '../streamingLogic';
@@ -234,7 +235,8 @@ const cautionFor = (rng: () => number, person: Pick<IndustryPerson, 'ambition' |
 
 const generate = (seed: string): { people: IndustryPerson[]; nextClasses: IndustryPerson[] } => {
     const rng = createDeterministicRng(`${seed}:people`);
-    const taken = new Set<string>(NPC_DATABASE.map(npc => npc.name.toLowerCase()));
+    /* 22 Nov 2026 (phone book): the names the game gave, never a player's rename, so the same people are drawn */
+    const taken = new Set<string>(NPC_DATABASE.map(npc => originalPersonName(npc.id, npc.name).toLowerCase()));
     const people: IndustryPerson[] = [];
     const rivals = rivalEmployers();
     const studios = studioEmployers();

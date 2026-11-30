@@ -1,7 +1,7 @@
 
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { ArrowLeft, Star, Globe, LogOut, Coffee, Bug, CheckCircle2, ChevronRight, FileText, ShieldCheck, Gauge, Database, Copy, Smartphone, MessageCircle, LifeBuoy, Bell, Download, Upload } from 'lucide-react';
+import { ArrowLeft, Star, Globe, LogOut, Coffee, Bug, CheckCircle2, ChevronRight, FileText, ShieldCheck, Gauge, Database, Copy, Smartphone, MessageCircle, LifeBuoy, Bell, Download, Upload, Contact } from 'lucide-react';
 import { GameLanguage, Player } from '../types';
 import { APP_DISPLAY_VERSION } from '../services/appVersion';
 import { getAdPrivacyOptionsRequired, openAdPrivacyOptions, subscribeAdPrivacyOptions } from '../services/adLogic';
@@ -9,6 +9,8 @@ import { CHANGELOG_ENTRIES, getChangelogTypeLabel, getLatestChangelogEntry, type
 import { getPlayerLanguage, SUPPORTED_LANGUAGES, t } from '../services/i18n';
 import { buildActiveNewPlayerTutorialState, writeNewPlayerTutorialState } from '../services/newPlayerTutorial';
 import { isSaveTransferSurface, type SaveTransferResult } from '../services/saveTransfer';
+import { getNameBook, subscribeNameBook } from '../services/nameBook';
+import { NameBookPage } from './settings/NameBookPage';
 import { addBreadcrumb, enableManualPushNotifications, getFirebaseAuthStatus, getFirebasePushStatus, markTraceAction, onFirebaseAuthStatusChanged, onFirebasePushStatusChanged, submitPlayerIssueReport, trackGameEvent, getIssueReportDelivery, onIssueReportDeliveryChanged, type IssueReportDelivery } from '../services/firebaseService';
 import { CountryFlagSvg } from '../components/studio-finance/components/FlagField';
 import { APP_STORE_ID, noteStoreReviewTrouble, openStoreReviewPage } from '../services/storeReview';
@@ -23,7 +25,7 @@ interface SettingsPageProps {
   onMainMenu: () => void;
 }
 
-type SettingsMode = 'SETTINGS' | 'PERFORMANCE' | 'GAMEPLAY' | 'LANGUAGE' | 'SUPPORT' | 'COMMUNITY' | 'DATA_TRANSFER' | 'CHANGELOG';
+type SettingsMode = 'SETTINGS' | 'PERFORMANCE' | 'GAMEPLAY' | 'LANGUAGE' | 'SUPPORT' | 'COMMUNITY' | 'DATA_TRANSFER' | 'CHANGELOG' | 'NAMES';
 type SettingsIcon = React.ComponentType<{ size?: number; className?: string }>;
 
 /* 28 Nov 2026: how Community draws each of the studio's official links (services/communityLinks.ts): its title and
@@ -98,6 +100,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ player, onUpdatePlay
   const [pushStatus, setPushStatus] = useState(getFirebasePushStatus);
   const [isEnablingPush, setIsEnablingPush] = useState(false);
   const language = getPlayerLanguage(player);
+  const renamedPeopleCount = useSyncExternalStore(subscribeNameBook, () => Object.keys(getNameBook().names).length, () => 0);
   const showSaveTransfer = isSaveTransferSurface();
   const selectedLanguageOption = SUPPORTED_LANGUAGES.find(option => option.id === language);
   const tr = (key: Parameters<typeof t>[1], vars?: Parameters<typeof t>[2]) => t(language, key, vars);
@@ -523,6 +526,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ player, onUpdatePlay
     </div>
   );
 
+  /* 22 Nov 2026 (NPC names): the phone book */
+  if (mode === 'NAMES') {
+    return <NameBookPage player={player} onUpdatePlayer={onUpdatePlayer} onBack={() => setMode('GAMEPLAY')} />;
+  }
+
   if (mode === 'PERFORMANCE') {
     return (
       <div className="space-y-5 pb-24 pt-4">
@@ -591,6 +599,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ player, onUpdatePlay
               </div>
             </div>
             <ChevronRight size={18} className="text-zinc-500"/>
+          </button>
+          {/* 23 Nov 2026 (Zeesh): the phone book sits under Gameplay */}
+          <button
+            onClick={() => setMode('NAMES')}
+            className="w-full flex items-center justify-between p-4 bg-zinc-900/55 rounded-2xl hover:bg-zinc-800/80 transition-colors border border-white/5"
+          >
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="p-2 bg-zinc-800 rounded-lg text-zinc-300"><Contact size={20}/></div>
+              <div className="min-w-0 text-left">
+                <div className="font-bold text-white">{tr('settings.names.rowTitle')}</div>
+                <div className="mt-0.5 text-xs leading-snug text-zinc-400">
+                  {renamedPeopleCount > 0 ? tr('settings.names.rowChanged', { count: renamedPeopleCount }) : tr('settings.names.rowSubtitle')}
+                </div>
+              </div>
+            </div>
+            <ChevronRight size={18} className="shrink-0 text-zinc-500"/>
           </button>
           <button
             onClick={handleRestartTutorial}
@@ -1128,7 +1152,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ player, onUpdatePlay
         <SettingsRow
           icon={Globe}
           title={tr('settings.gameplay')}
-          subtitle={`${tr('settings.language')} · Replay Tutorial`}
+          subtitle={`${tr('settings.language')} · ${tr('settings.names.rowTitle')} · Replay Tutorial`}
           value={selectedLanguageOption?.nativeLabel || language}
           onClick={() => setMode('GAMEPLAY')}
         />

@@ -39,11 +39,13 @@ export interface ReopenWeek {
     nonFatals: WeekAheadNonFatal[];
     gameEvents: Array<[string, Record<string, unknown>]>;
     timings: WeekAheadResult['timings'];
+    /** 30 Nov 2026 (NPC names): the phone book the week was played with; a week made before a rename is not used. */
+    nameStamp?: string;
 }
 
 /** The worker's side: what else this week brought, as it is kept with the staged head; null when it is too big or holds
  *  something storage cannot keep (then the staged week is written as before, and not used after a reopen). */
-export const reopenWeekOf = (result: WeekAheadResult, appVersion: string): ReopenWeek | null => {
+export const reopenWeekOf = (result: WeekAheadResult, appVersion: string, nameStamp = ''): ReopenWeek | null => {
     const week: ReopenWeek = {
         kind: REOPEN_WEEK_KIND, version: 1, appVersion,
         retainPrevious: result.retainPrevious === true,
@@ -53,6 +55,7 @@ export const reopenWeekOf = (result: WeekAheadResult, appVersion: string): Reope
         nonFatals: result.nonFatals,
         gameEvents: result.gameEvents,
         timings: result.timings,
+        nameStamp,
     };
     try {
         if (JSON.stringify(week).length > REOPEN_WEEK_MAX_CHARS) return null;
@@ -73,7 +76,7 @@ export const isReopenWeek = (value: unknown): value is ReopenWeek => {
 
 export type ReopenWeekVerdict =
     | 'OK' | 'OFF' | 'NOT_FIRST_WEEK' | 'NOT_CLEAN_OPEN' | 'CHANGED_SINCE_OPEN' | 'SAVED_SINCE_OPEN'
-    | 'NO_STAGED' | 'NOT_MARKED' | 'OTHER_VERSION' | 'OTHER_BASIS' | 'OTHER_CAREER' | 'NOT_NEXT_WEEK';
+    | 'NO_STAGED' | 'NOT_MARKED' | 'OTHER_VERSION' | 'OTHER_NAMES' | 'OTHER_BASIS' | 'OTHER_CAREER' | 'NOT_NEXT_WEEK';
 
 export interface ReopenWeekFacts {
     /** the switch, and Week Ahead allowed for this slot on this device */
@@ -90,6 +93,8 @@ export interface ReopenWeekFacts {
     staged: { basisWriteId: string | null; liveWriteId: string | null; careerId: string; absoluteWeek: number; appVersion: string; stagedWeek: unknown } | null;
     career: { id: string; absoluteWeek: number };
     appVersion: string;
+    /** the phone book now (nameBook.ts getNameBookStamp) */
+    nameStamp: string;
 }
 
 export const reopenWeekVerdict = (facts: ReopenWeekFacts): ReopenWeekVerdict => {
@@ -103,6 +108,7 @@ export const reopenWeekVerdict = (facts: ReopenWeekFacts): ReopenWeekVerdict => 
     if (!staged) return 'NO_STAGED';
     if (!isReopenWeek(staged.stagedWeek)) return 'NOT_MARKED';
     if (staged.appVersion !== facts.appVersion || staged.stagedWeek.appVersion !== facts.appVersion) return 'OTHER_VERSION';
+    if ((staged.stagedWeek.nameStamp ?? '') !== facts.nameStamp) return 'OTHER_NAMES';
     if (staged.basisWriteId !== opened.liveWriteId || staged.liveWriteId !== opened.liveWriteId) return 'OTHER_BASIS';
     if (staged.careerId !== String(facts.career.id ?? '')) return 'OTHER_CAREER';
     if (staged.absoluteWeek !== facts.career.absoluteWeek + 1) return 'NOT_NEXT_WEEK';

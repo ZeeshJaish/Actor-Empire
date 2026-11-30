@@ -1,4 +1,5 @@
 import { inActivityOrder } from './activityLog';
+import { gameNamesInText } from './fictionalNames';
 import { getStreamingSeasonFunding, releaseStreamingSeasonFunding } from './streamingSeasonRights';
 import { recordStreamingEarlyViews } from './streamingEarlyAccess';
 import { announceStreamingRightsBack, landTitleOnShelfAfterCinema, placeTitleOnYourService } from './streamingYourPlatform';
@@ -189,6 +190,7 @@ import { getActorCareerArc, getActorCareerArcTransitionFromPrevious } from './ac
 import { applyInvestorPayoutMemory, calculateInvestorPayout, processInvestorLeadershipChanges } from './projectInvestors';
 import { buildOutsideProducerInvestmentMessage, generateOutsideProducerInvestmentOffers, getOutsideProducerOfferCadenceWeeks, processOutsideProductionsWeek } from './outsideProductions';
 import { buildEpisodeRatingsStory, generateEpisodeRatings, getEpisodeRatingsGameplayImpact, inferSeasonNumber } from './episodeRatings';
+import { generatePremiereEpisodeRatings } from './episodeDepth';
 import { getSeasonRatings } from './seriesIdentity';
 import { calculateProductionRiskProfile } from './productionRisk';
 import { calculateStudioSlateFatigue } from './studioSlateFatigue';
@@ -438,7 +440,8 @@ const buildSoundtrackCultureOutcomes = (
             authorId: source,
             authorName: source === 'music_watch' ? 'Music Watch' : source === 'chart_fans' ? 'Chart Fans' : 'Soundtrack Pulse',
             authorHandle: source === 'music_watch' ? '@musicwatch' : source === 'chart_fans' ? '@chartfans' : '@soundtrackpulse',
-            authorAvatar: getGenderedAvatar('NON_BINARY', moment.headline),
+            /* 22 Nov 2026 (phone book): the picture's seed is the headline with the game's names, so a rename never changes it */
+            authorAvatar: getGenderedAvatar('NON_BINARY', gameNamesInText(moment.headline)),
             content: moment.description,
             timestamp: Date.now(),
             likes: Math.max(120, Math.floor(revenue * 0.018)),
@@ -2202,7 +2205,7 @@ const processGameWeekInScope = async (
                     authorId: isScandal ? 'music_watch' : isRivalry ? 'chart_fans' : 'soundtrack_pulse',
                     authorName: isScandal ? 'Music Watch' : isRivalry ? 'Chart Fans' : 'Soundtrack Pulse',
                     authorHandle: isScandal ? '@musicwatch' : isRivalry ? '@chartfans' : '@soundtrackpulse',
-                    authorAvatar: getGenderedAvatar('NON_BINARY', item.headline),
+                    authorAvatar: getGenderedAvatar('NON_BINARY', gameNamesInText(item.headline)),
                     content: isScandal
                         ? `${latestScandal?.artistName || 'An artist'} is trending for the wrong reasons. Music Twitter is already dissecting the rollout.`
                         : isRivalry
@@ -4319,6 +4322,8 @@ const processGameWeekInScope = async (
             if (updatedC.projectDetails?.releaseStrategy) {
                 if (weeksLeft <= 0) {
                     let imdb = calculateIMDbRating(updatedC);
+                    /* episode depth (30 Nov 2026): a season's rating comes out of its episodes, set below once the rating is final */
+                    let premiereSeason: ReturnType<typeof generatePremiereEpisodeRatings> = null;
                 const recognition = applyCareerReleaseRecognition(nextPlayer, updatedC);
                 nextPlayer = recognition.player;
                 updatedC = recognition.commitment;
@@ -4392,6 +4397,10 @@ const processGameWeekInScope = async (
                     }
                     const quality = Math.max(1, updatedC.projectDetails.hiddenStats.qualityScore - (studioSlateFatigue.reviewPenalty * 2));
                     imdb = Math.max(1, Math.min(10, imdb - (studioSlateFatigue.reviewPenalty * 0.32)));
+                    if (updatedC.projectDetails.type === 'SERIES' && !updatedC.projectDetails.isFamous && !getSeasonRatings(updatedC).length) {
+                        premiereSeason = generatePremiereEpisodeRatings(nextPlayer, updatedC, imdb);
+                        if (premiereSeason) imdb = premiereSeason.rating;
+                    }
                     const isRecast = updatedC.projectDetails.hiddenStats.isRecast;
                     updatedC.projectDetails.reviews = generateReviews(
                         quality,
@@ -4595,7 +4604,7 @@ const processGameWeekInScope = async (
 		                        const seasonRatings = getSeasonRatings(newRelease);
 		                        newRelease.projectDetails = {
 		                            ...newRelease.projectDetails,
-		                            episodeRatings: seasonRatings.length ? seasonRatings : generateEpisodeRatings(newRelease)
+		                            episodeRatings: seasonRatings.length ? seasonRatings : (premiereSeason?.ratings || generateEpisodeRatings(newRelease))
 		                        };
 		                    }
                         const openingAudienceReception = buildAudienceReception(

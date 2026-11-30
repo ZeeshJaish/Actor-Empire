@@ -27,6 +27,17 @@ export const prepareProcessedWeekForUi = (player: Player): Player => (
     markPlayerSettled(finalizePlayerUiState(player))
 );
 
+/** 24 Nov 2026 (X report: "when I pick something, it crashes every time a message pops up"; 22 Nov: the YouTube
+ *  copyright choice restarting the game): a popup's answer is built from the live career, which is already migrated
+ *  (LifeEventModal's copy-on-touch draft, applyCrisisImpact, the streaming incident / decision / Original issue
+ *  services). Running the full screen migration on it cost about 300 ms and 120 MB of JS heap on a 114 MB career (Mac),
+ *  then the save followed: on a 4-6 GB phone that is where the game was closed. The answer takes the market taps' path
+ *  instead (1 ms). qa/2026-11-24-player-reports/tools/popup-equivalence.ts holds that both paths give the same career:
+ *  the same next week and the same career after a reload. */
+export const prepareQueuedEventAnswerForUi = (player: Player): Player => (
+    finalizePlayerUiState(player)
+);
+
 /** Market services return a complete player derived from the already-migrated live save.
  * Keep load/import migration on the external path, not on every bid or catalogue tap. */
 export const prepareTrustedMarketUpdateForUi = (player: Player): Player => (

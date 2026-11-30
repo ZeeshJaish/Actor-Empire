@@ -2,13 +2,14 @@ import React, { useMemo, useState } from 'react';
 import { ChevronDown, Mic, Music, Search } from 'lucide-react';
 import type { MusicArtist, MusicCreditRole } from '../../../../types';
 import type { MusicArtistSortOption } from '../greenlightUtils';
-import { getMusicArtistById } from '../../../../services/musicIndustry';
+import { getMusicArtistById, musicArtistFaceSeed } from '../../../../services/musicIndustry';
 import { getGenderedAvatar } from '../../../../services/npcAvatar';
 
 /** #270: an artist's face, the same seeded portrait as any person; a group or an unknown keeps a music mark */
 const ArtistFace: React.FC<{ artist?: MusicArtist | null; size?: string }> = ({ artist, size = 'h-12 w-12' }) => {
     const gender = artist?.gender === 'MALE' || artist?.gender === 'FEMALE' ? artist.gender : null;
-    const face = useMemo(() => (gender && artist ? getGenderedAvatar(gender, artist.stageName) : null), [gender, artist?.stageName]);
+    /* 22 Nov 2026 (phone book): the face comes from the original stage name, so a renamed artist keeps it */
+    const face = useMemo(() => (gender && artist ? getGenderedAvatar(gender, musicArtistFaceSeed(artist)) : null), [gender, artist?.id, artist?.stageName]);
     return face
         ? <img src={face} alt="" draggable={false} className={`${size} shrink-0 rounded-full border-2 border-cyan-300/30 bg-black object-cover object-top`} />
         : <span className={`${size} grid shrink-0 place-items-center rounded-full border-2 border-cyan-300/30 bg-cyan-400/10 text-cyan-200`}><Music size={18} aria-hidden="true" /></span>;

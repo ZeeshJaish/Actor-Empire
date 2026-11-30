@@ -183,3 +183,79 @@ export const getSavedTalentName = (player: Player, id: string): string | undefin
     }
     return undefined;
 };
+
+/* 24 Nov 2026 (player report: roster cards "Profile unavailable … Restore a verified backup"). From 2 Jul to 23 Oct
+   (up to 1.0.25) the game kept only the newest 240 generated actors, and before #311 a built-in unknown got a new id in
+   every session. A contract signed then carries no copy of its actor, so an actor dropped then is gone for good: they
+   never show in casting, their films are never used, and the weekly upkeep never ends. Such a contract is closed once,
+   at load: the upkeep stops, installments still owed are left as they are, and the card says what happened.
+   An actor counts as lost only when ALL of these hold, so a career whose actors can still come back is never touched:
+   - a contract for them is still ACTIVE with films left
+   - the id is a generated unknown's session id (npc_rnd_…_<time>), the only kind those versions dropped; a built-in
+     unknown's fixed id, celebrities, pack, music and dynasty actors are never touched (their profiles can come back)
+   - no profile anywhere: not built in, not among the saved actors, no contract snapshot
+   - not a dynasty member (living or dead) and not in the player's relationships
+   It runs as a load repair, after the save opened and after the previous copy was asked for missing profiles. */
+const LOST_ACTOR_SESSION_ID = /^npc_rnd_.+_(\d{10,})$/;
+const BUILTIN_UNKNOWN_SUFFIX = '_1700000000000';
+const isLiveFilmContract = (contract: any): boolean => Boolean(contract) && contract.status === 'ACTIVE'
+    && contract.type === 'MOVIE_DEAL' && Number(contract.moviesRemaining) > 0;
+
+export const findLostContractActorIds = (player: Player, databaseIds: ReadonlySet<string>): Set<string> => {
+    const lost = new Set<string>();
+    const contracts = contractsFor(player);
+    const candidates = new Set(contracts
+        .filter(contract => isLiveFilmContract(contract) && typeof contract.npcId === 'string'
+            && LOST_ACTOR_SESSION_ID.test(contract.npcId) && !contract.npcId.endsWith(BUILTIN_UNKNOWN_SUFFIX))
+        .map(contract => contract.npcId as string));
+    if (candidates.size === 0 || !Array.isArray(player.flags?.extraNPCs)) return lost;
+    const saved = new Set(player.flags.extraNPCs.map((npc: any) => npc?.id));
+    const snapshots = new Set(contracts.filter(contract => isActorProfileSnapshot(contract?.actorSnapshot, contract?.npcId)).map(contract => contract.npcId));
+    const family = deceasedIds(player);
+    for (const [id, member] of Object.entries(player.flags?.dynastyCareer?.members || {}) as Array<[string, { npcId?: unknown }]>) {
+        family.add(id);
+        if (typeof member?.npcId === 'string') family.add(member.npcId);
+    }
+    const related = new Set(rows(player.relationships).flatMap((rel: any) => [rel?.id, rel?.npcId, rel?.sourceNpcId]));
+    for (const id of candidates) {
+        if (databaseIds.has(id) || saved.has(id) || snapshots.has(id) || family.has(id) || related.has(id)) continue;
+        lost.add(id);
+    }
+    return lost;
+};
+
+export const LOST_ACTOR_CONTRACT_REPAIR_VERSION = 1;
+
+/** The very same object when nothing is lost. */
+export const closeLostActorContracts = (player: Player, databaseIds: ReadonlySet<string>): Player => {
+    const lost = findLostContractActorIds(player, databaseIds);
+    if (lost.size === 0) return player;
+    const closures: Record<string, any> = { ...(player.flags?.lostActorContractClosures || {}) };
+    const closeIn = (roster: unknown) => rows(roster).map(contract => {
+        if (!isLiveFilmContract(contract) || !lost.has(contract.npcId)) return contract;
+        if (typeof contract.id === 'string' && contract.id && !closures[contract.id]) {
+            closures[contract.id] = {
+                version: LOST_ACTOR_CONTRACT_REPAIR_VERSION,
+                npcId: contract.npcId,
+                ...(getSavedTalentName(player, contract.npcId) ? { name: getSavedTalentName(player, contract.npcId) } : {}),
+                moviesRemaining: Number(contract.moviesRemaining),
+                totalMovies: Number(contract.totalMovies),
+                maintenanceFee: Number(contract.maintenanceFee) || 0,
+                closedAt: { age: player.age, week: player.currentWeek },
+            };
+        }
+        return { ...contract, status: 'TERMINATED' };
+    });
+    return {
+        ...player,
+        studio: player.studio ? { ...player.studio, talentRoster: closeIn(player.studio.talentRoster) as any } : player.studio,
+        businesses: rows(player.businesses).map(business => (business?.studioState && Array.isArray(business.studioState.talentRoster)
+            ? { ...business, studioState: { ...business.studioState, talentRoster: closeIn(business.studioState.talentRoster) } }
+            : business)),
+        flags: { ...player.flags, lostActorContractClosures: closures },
+    };
+};
+
+export const isLostActorContractClosed = (player: Player, contractId: string): boolean => Boolean(
+    player.flags?.lostActorContractClosures?.[contractId],
+);

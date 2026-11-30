@@ -1,15 +1,16 @@
 import { repairRunawayRivalEconomy } from './worldEconomyRepair';
 import { repairInheritedAcquisitionDebt } from './acquisitionDebtRepair';
 import {migrateBuiltinNames} from './builtinNameMigration';
+import {bringCareerToNameBook} from './nameBookWalk';
 import { rollUpStreamingBreakdowns, rollUpTheatricalBreakdowns } from './boxOffice/pastProjectBreakdownRollup';
 import { ensureActorCareerBalance } from './actorCareerBalance';
 import { syncLinkedNpcRelationships } from './relationshipBond';
 import { initializeRecentProjectTitles } from './projectTitleGeneration';
-import { inspectStockSaveContainers, inspectStockSaveCompatibility, migrateStockPortfolio, recordStockQuoteRepairs, StockSaveRecoveryError } from './stockSaveCompatibility';
+import { adoptLegacyStockCounts, inspectStockSaveContainers, inspectStockSaveCompatibility, migrateStockPortfolio, recordStockQuoteRepairs, StockSaveRecoveryError } from './stockSaveCompatibility';
 import { CinemaMigrationError, inspectCinemaSavedState, inspectSettledCinemaSavedState, migrateCinemaState } from './boxOffice/boxOfficeMigration';
 import { preserveCinemaCastRecognition } from './boxOffice/boxOfficeInputs';
 import { repairTalentNegotiations } from './talentNegotiation';
-import { isKnownDeceasedNpc, restoreContractActorProfiles } from './npcRetention';
+import { closeLostActorContracts, isKnownDeceasedNpc, restoreContractActorProfiles } from './npcRetention';
 import { normalizeCinemaReceiptHistory } from './boxOffice/boxOfficeReceiptHistory';
 import { INITIAL_PLAYER, type Business, type Message, type NewsItem, type Player, type PortfolioItem, type Relationship, type ScheduledEvent, type Stock, type StockTakeoverCase } from '../types';
 import { ensureLifestyleActivityState } from './lifestyleActivities';
@@ -1182,7 +1183,9 @@ const hasAcquisitionDebtRecords = (player: Player): boolean => (Array.isArray(pl
  *    that counts as a repair only on a career with takeover cases or debt-ledger entries (crash fix, 19 Nov).
  *  - 2026-11-15 (B13): restoreDroppedOriginalCommissions gives back originals the old 40-item cap dropped
  *  - 2026-11-15 (B16): holdPrelaunchPurchasesForSlate keeps titles bought before launch on the shelves for the Slate
- *  - 2026-11-21 (heir awards): tagInheritedAwardHistory marks an older heir's inherited award seasons, once */
+ *  - 2026-11-21 (heir awards): tagInheritedAwardHistory marks an older heir's inherited award seasons, once
+ *  - 2026-11-24 (roster "Profile unavailable"): closeLostActorContracts closes a contract whose generated actor the
+ *    old 240-actor trim (up to 1.0.25) lost for good, so its upkeep stops (services/npcRetention.ts) */
 /* 21 Nov 2026 (heir awards): an heir who took over before this update still has the earlier generation's award
    seasons unmarked, dated by the parent's age, so a season of the heir's own whose year matched one was skipped
    (no nominations, no ceremony). Once per career: every season dated at or after the heir's current age can only be
@@ -1202,6 +1205,12 @@ const tagInheritedAwardHistory = (player: Player): Player => {
     };
 };
 
+let builtinNpcIds: ReadonlySet<string> | null = null;
+const closeContractsOfLostActors = (player: Player): Player => {
+    builtinNpcIds ??= new Set(NPC_DATABASE.map(npc => npc.id));
+    return closeLostActorContracts(player, builtinNpcIds);
+};
+
 const LOAD_REPAIRS_AFTER_DEBT: ReadonlyArray<(player: Player) => Player> = [
     healCopiedEpisodeRatings,
     advanceOriginalPitches,
@@ -1209,6 +1218,7 @@ const LOAD_REPAIRS_AFTER_DEBT: ReadonlyArray<(player: Player) => Player> = [
     restoreDroppedOriginalCommissions,
     holdPrelaunchPurchasesForSlate,
     tagInheritedAwardHistory,
+    closeContractsOfLostActors,
 ];
 
 /** migratePlayerSave, also saying whether a load repair changed the career (week-speed plan Phase 1, 2026-11-17):
@@ -1234,12 +1244,19 @@ export const migratePlayerSaveReportingRepairs = (
         if (next !== current) repaired = true;
         current = next;
     }
+    /* 22 Nov 2026 (NPC names): the career is brought up to the phone book (services/nameBookWalk.ts). Nothing happens
+       for a player who renamed no one; it never throws (an error leaves the career's names as they were). */
+    const named = bringCareerToNameBook(current);
+    if (named.changed) { repaired = true; current = named.player; }
     return { player: markPlayerSettled(current), repaired };
 };
 
-const migrateSave = (input: Partial<Player> | Player, options: { fromScreen?: boolean }): Player => {
-    const stockContainerIssues = inspectStockSaveContainers(input);
-    if (stockContainerIssues.length) throw new StockSaveRecoveryError(stockContainerIssues, input);
+const migrateSave = (savedInput: Partial<Player> | Player, options: { fromScreen?: boolean }): Player => {
+    const stockContainerIssues = inspectStockSaveContainers(savedInput);
+    if (stockContainerIssues.length) throw new StockSaveRecoveryError(stockContainerIssues, savedInput);
+    /* 23 Nov 2026: share counts written by the June-July 2026 versions become the count the game reads (see adoptLegacyStockCounts) */
+    const legacyStockCounts = adoptLegacyStockCounts(savedInput);
+    const input = legacyStockCounts.input;
     /* C5(h): a settled cinema state on a screen's update was inspected before; its codes are remembered */
     const cinemaErrors=options.fromScreen && isSettled(input.world?.cinemaMarket)
         ? inspectSettledCinemaSavedState(input.world!.cinemaMarket as object)
@@ -1267,8 +1284,11 @@ const migrateSave = (input: Partial<Player> | Player, options: { fromScreen?: bo
     const migratedCurrentWeek = Math.min(52, Math.max(1, Math.round(Number(base.currentWeek || INITIAL_PLAYER.currentWeek))));
     const stocks = migrateStocksForSave(base.stocks as Partial<Stock>[] | undefined);
     const stockIssues = inspectStockSaveCompatibility(input, stocks);
-    if (stockIssues.length) throw new StockSaveRecoveryError(stockIssues, input);
-    const stockSafeFlags = recordStockQuoteRepairs(base, stocks);
+    if (stockIssues.length) throw new StockSaveRecoveryError(stockIssues, savedInput);
+    const quoteSafeFlags = recordStockQuoteRepairs(base, stocks);
+    const stockSafeFlags = Object.keys(legacyStockCounts.repairs).length
+        ? { ...quoteSafeFlags, legacyStockCountRepairs: { ...legacyStockCounts.repairs, ...(base.flags?.legacyStockCountRepairs || {}) } }
+        : quoteSafeFlags;
     const migratedPendingEvent = base.pendingEvent
         ? sanitizeMigratedAwardEvent(base.pendingEvent)
         : null;

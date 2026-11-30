@@ -15,6 +15,7 @@ import { buildUniverseRoster, calculateUniverseProductWeeklyRevenue, getFallback
 import { calculateProjectMusicImpact, getMusicCreditRoleLabel, getMusicStrategyLabel, getProjectMusicPlan } from '../../services/musicIndustry';
 import { getPlayerLanguage, t } from '../../services/i18n';
 import { inferSeasonNumber } from '../../services/episodeRatings';
+import { EPISODE_WHY_LINES } from '../../services/episodeDepth';
 import { getAbsoluteWeek } from '../../services/legacyLogic';
 import { CustomPosterImage } from '../../components/CustomPosterImage';
 import { resolveProjectType } from '../../services/businessLogic';
@@ -270,11 +271,21 @@ const SeasonEpisodeList: React.FC<{ season: SeasonEpisodeRatings; names: string[
     return (
         <div data-season-episodes className="px-3 py-2.5 border-b border-zinc-800 bg-zinc-950">
             <div className="mb-1.5 text-[9px] font-black uppercase tracking-[0.16em] text-zinc-500">Season {season.season} episodes</div>
+            {/* episode depth: a season where the money mistakes piled up */}
+            {season.depthPanned && !season.airing && (
+                <div data-season-panned className="mb-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[10px] font-bold leading-snug text-rose-200">Critics panned the season: too many corners were cut.</div>
+            )}
             <div className="divide-y divide-zinc-800/70 rounded-xl border border-zinc-800 bg-zinc-900/50">
                 {season.episodes.map(episode => (
                     <div key={episode.episode} className="flex min-h-[38px] items-center gap-2.5 px-3 py-1.5">
                         <span className="w-6 shrink-0 text-[10px] font-black text-zinc-500">E{episode.episode}</span>
-                        <span className="min-w-0 flex-1 truncate text-xs font-bold text-zinc-100">{names[episode.episode - 1]}</span>
+                        <span className="min-w-0 flex-1">
+                            <span className="block truncate text-xs font-bold text-zinc-100">{names[episode.episode - 1]}</span>
+                            {/* episode depth: why a notable episode came out as it did */}
+                            {episode.why && EPISODE_WHY_LINES[episode.why] && (
+                                <span data-episode-why={episode.why} className="block truncate text-[9px] font-semibold leading-tight text-zinc-500">{EPISODE_WHY_LINES[episode.why]}</span>
+                            )}
+                        </span>
                         {/* B19: the season's best is named once the season is out, not after its first episode */}
                         {episode.rating === best && !season.airing && <span className="shrink-0 rounded bg-yellow-400 px-1 py-0.5 text-[8px] font-black uppercase text-black">Best</span>}
                         <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-black ${getEpisodeRatingCellTone(episode.rating)}`}>{episode.rating.toFixed(1)}</span>

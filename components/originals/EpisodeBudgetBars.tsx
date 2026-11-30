@@ -10,6 +10,7 @@ import {
     SEASON_SHAPE_NAMES,
     type EpisodeZone,
 } from '../../services/originalsEpisodeBudget';
+import type { EpisodeKind } from '../../types';
 
 const money = (value: number) => (value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}` : `${(value / 1_000_000).toFixed(2)}`);
 const percent = (value: number) => `${value > 0 ? '+' : value < 0 ? '−' : ''}${Math.abs(Math.round(value * 100))}%`;
@@ -42,12 +43,17 @@ export const EpisodeBudgetBars: React.FC<{
     readOnly?: boolean;
     studioName?: string;
     onChange?: (shares: number[]) => void;
-}> = ({ shares, total, readOnly, studioName, onChange }) => {
+    /** Episode depth: what the script asks for each episode, as shares of the season (display only) */
+    asks?: number[];
+    /** Episode depth: the script's big and light episodes (display only) */
+    kinds?: EpisodeKind[];
+}> = ({ shares, total, readOnly, studioName, onChange, asks, kinds }) => {
     const count = shares.length;
     const shape = useMemo(() => getSeasonShape(shares), [shares]);
     const effects = useMemo(() => getSeasonEffects(shares), [shares]);
     const zones = getSeasonZones(count);
-    const biggest = Math.max(...shares);
+    const showAsks = Array.isArray(asks) && asks.length === count;
+    const biggest = Math.max(...shares, ...(showAsks ? asks! : []));
     const drag = useRef<{ index: number; startY: number; startValue: number; scale: number } | null>(null);
 
     const onPointerDown = (event: React.PointerEvent, index: number) => {
@@ -105,17 +111,37 @@ export const EpisodeBudgetBars: React.FC<{
                                     className={`flex h-full min-w-0 flex-1 flex-col items-center justify-end ${readOnly ? '' : 'cursor-ns-resize'}`}
                                 >
                                     <span className="mb-0.5 font-mono text-[8px] font-black leading-none text-zinc-300">{money(shares[index] * total)}</span>
-                                    <span className="block w-full rounded-t" style={{ height: Math.max(3, (shares[index] / biggest) * CHART_HEIGHT), background: ZONE_STYLE[zone].bar }} />
+                                    <span className="relative block w-full">
+                                        {showAsks && (
+                                            <span
+                                                data-episode-ask={index}
+                                                aria-hidden
+                                                className="pointer-events-none absolute inset-x-0 bottom-0 rounded-t border border-dashed border-white/45"
+                                                style={{ height: Math.max(3, (asks![index] / biggest) * CHART_HEIGHT) }}
+                                            />
+                                        )}
+                                        <span className="block w-full rounded-t" style={{ height: Math.max(3, (shares[index] / biggest) * CHART_HEIGHT), background: ZONE_STYLE[zone].bar }} />
+                                    </span>
                                 </div>
                             ))}
                         </div>
                         <div className="mt-1 flex gap-1">
                             {indexes.map(index => <span key={index} className="min-w-0 flex-1 text-center text-[8px] font-black text-zinc-500">{index + 1}</span>)}
                         </div>
+                        {kinds?.length === count && (
+                            <div className="mt-0.5 flex gap-1">
+                                {indexes.map(index => (
+                                    <span key={index} data-episode-kind={kinds[index]} className={`min-w-0 flex-1 text-center text-[7px] font-black uppercase leading-none ${kinds[index] === 'BIG' ? 'text-amber-300' : 'text-zinc-600'}`}>
+                                        {kinds[index] === 'BIG' ? 'Big' : kinds[index] === 'LIGHT' ? 'Light' : ''}
+                                    </span>
+                                ))}
+                            </div>
+                        )}
                     </div>
                 ))}
             </div>
             {!readOnly && <p className="mt-1.5 text-center text-[10px] font-semibold text-zinc-500">Drag any bar, no limit. The total stays ${money(total)}M.</p>}
+            {showAsks && <p data-episode-ask-note className="mt-1 text-center text-[10px] font-semibold text-zinc-500">Dashed line: what each episode's script asks for.</p>}
 
             <div className="mt-2 divide-y divide-white/10 rounded-xl border border-white/10 bg-black/20">
                 <EffectRow icon={<ChevronsUp size={14} />} title="Pull viewers in" line="More people start it" value={effects.pull} />

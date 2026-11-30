@@ -6,7 +6,7 @@ import { getAvailableTalent, NPC_DATABASE } from '../services/npcLogic';
 import { calculateNPCAsk } from '../services/talentService';
 import { getStudioGroup } from '../services/studioGroup';
 import { hasTalentUses, mergeParentStudioTalentRosters } from '../services/talentRoster';
-import { getSavedTalentName, isActorProfileSnapshot, isKnownDeceasedNpc } from '../services/npcRetention';
+import { getSavedTalentName, isActorProfileSnapshot, isKnownDeceasedNpc, isLostActorContractClosed } from '../services/npcRetention';
 
 interface StudioPageProps {
     player: Player;
@@ -138,7 +138,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({ player, studioId, onUpda
                                             {npc ? <div className="text-xs text-zinc-500 flex items-center gap-3 mt-1">
                                                 <span className="flex items-center gap-1"><TrendingUp size={12}/> {Math.floor(npc.stats?.fame || 0)} Fame</span>
                                                 <span className="flex items-center gap-1"><Star size={12}/> {Math.floor(npc.stats?.talent || 0)} Talent</span>
-                                            </div> : <p className="mt-1 text-xs leading-relaxed text-zinc-300">{isKnownDeceasedNpc(player, contract.npcId) ? <><strong>Actor deceased.</strong> Contract records and past credits are preserved.</> : <><strong>Profile unavailable.</strong> Your contract is preserved. Restore a verified backup to recover this actor’s details.</>}</p>}
+                                            </div> : <p className="mt-1 text-xs leading-relaxed text-zinc-300">{isKnownDeceasedNpc(player, contract.npcId) ? <><strong>Actor deceased.</strong> Contract records and past credits are preserved.</> : isLostActorContractClosed(player, contract.id) ? <><strong>Actor left the industry.</strong> This actor’s profile was lost in an older version of the game, so the contract was closed and the weekly upkeep stopped.</> : <><strong>Profile unavailable.</strong> Your contract is preserved. Restore a verified backup to recover this actor’s details.</>}</p>}
                                             {!hasTalentUses(contract) && <p className="mt-1 text-xs text-zinc-400">{contract.status === 'TERMINATED' ? 'Contract terminated' : 'Film commitment complete'}</p>}
                                             <div className="mt-2 flex flex-wrap gap-2">
                                                 <span className="text-[10px] font-bold text-amber-500 uppercase tracking-widest bg-amber-500/10 px-2 py-1 rounded-lg flex items-center gap-1">

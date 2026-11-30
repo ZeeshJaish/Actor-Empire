@@ -121,7 +121,8 @@ for (const [file, handler, args, choice] of cases) {
     let completeSave;
     const resolveEvent = bind('App.tsx', 'resolveQueuedEventSafely', {
         currentSlot: 1, eventRewardKey, readEventReward, clearEventReward,
-        prepareExternalPlayerUpdateForUi: player => player, setPlayer: noop,
+        /* 24 Nov 2026: a popup's answer takes the light path (playerUiState prepareQueuedEventAnswerForUi) */
+        prepareExternalPlayerUpdateForUi: player => player, prepareQueuedEventAnswerForUi: player => player, setPlayer: noop,
         persistSlotSave: (slot, player, options) => {
             assert.equal(slot, 1);
             assert.equal(options.rethrow, true);
