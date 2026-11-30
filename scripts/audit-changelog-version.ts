@@ -14,11 +14,11 @@ const assert = (condition: unknown, message: string) => {
 
 const latest = getLatestChangelogEntry();
 assert(latest.version === APP_DISPLAY_VERSION, `latest changelog ${latest.version} does not match app version ${APP_DISPLAY_VERSION}`);
-assert(APP_DISPLAY_VERSION === '1.0.30', `app version should be 1.0.30, got ${APP_DISPLAY_VERSION}`);
-const expectedVersions = Array.from({ length: 31 }, (_, index) => `1.0.${30 - index}`);
+assert(APP_DISPLAY_VERSION === '1.0.31', `app version should be 1.0.31, got ${APP_DISPLAY_VERSION}`);
+const expectedVersions = Array.from({ length: 32 }, (_, index) => `1.0.${31 - index}`);
 assert(
   CHANGELOG_ENTRIES.map(entry => entry.version).join('|') === expectedVersions.join('|'),
-  `changelog should include every version from 1.0.30 through 1.0.0 in order`,
+  `changelog should include every version from 1.0.31 through 1.0.0 in order`,
 );
 
 const seenVersions = new Set<string>();
@@ -95,6 +95,14 @@ assert(/close the game at the start/.test(entryText('1.0.30')) && /Backup & Move
 assert(/Season 3/.test(entryText('1.0.30')), '1.0.30 should name the season naming fix');
 assert(!/loophole|calculation|formula|sandbox|worker|patch|\bmemo\b|\bcache\b|preload|RAM/i.test(entryText('1.0.30')), '1.0.30 should describe player-facing changes only');
 
+/* 1.0.31 (2026-12-01): the week-speed update, series episodes, the phone book of names and three fixes from players' saves */
+const weekSpeed = CHANGELOG_ENTRIES.find(item => item.version === '1.0.31');
+assert(weekSpeed?.type === 'MINOR' && weekSpeed.highlights?.length === 4, '1.0.31 should be a minor update with four headline tiles');
+assert(/Processing your week/.test(entryText('1.0.31')) && /Coming next/.test(entryText('1.0.31')), '1.0.31 should name the Age Up line and what comes next');
+assert(/Settings → Gameplay → Names/.test(entryText('1.0.31')) && /Actor left the industry/.test(entryText('1.0.31')), '1.0.31 should name the names page and the lost-actor fix');
+assert(/own rating/.test(entryText('1.0.31')), '1.0.31 should name the series episodes');
+assert(!/loophole|calculation|formula|sandbox|worker|patch|\bmemo\b|\bcache\b|preload|RAM/i.test(entryText('1.0.31')), '1.0.31 should describe player-facing changes only');
+
 const settingsPage = read('views/SettingsPage.tsx');
 assert(settingsPage.includes("'CHANGELOG'"), 'SettingsPage must include CHANGELOG mode');
 assert(settingsPage.includes('CHANGELOG_ENTRIES'), 'SettingsPage must render changelog entries');
@@ -129,25 +137,25 @@ const savedPlayTime = migratePlayerSave({ ...INITIAL_PLAYER, totalPlayTimeMs: 3_
 assert(savedPlayTime.totalPlayTimeMs === 3_726_500, 'valid accumulated play time must survive migration');
 
 const packageJson = JSON.parse(read('package.json'));
-assert(packageJson.version === '1.0.30', 'package.json version must be 1.0.30');
+assert(packageJson.version === '1.0.31', 'package.json version must be 1.0.31');
 assert(packageJson.scripts?.['audit:changelog-version'], 'package.json must expose audit:changelog-version');
 
 const packageLock = JSON.parse(read('package-lock.json'));
-assert(packageLock.version === '1.0.30', 'package-lock root version must be 1.0.30');
-assert(packageLock.packages?.['']?.version === '1.0.30', 'package-lock package version must be 1.0.30');
+assert(packageLock.version === '1.0.31', 'package-lock root version must be 1.0.31');
+assert(packageLock.packages?.['']?.version === '1.0.31', 'package-lock package version must be 1.0.31');
 
 const androidGradle = read('android/app/build.gradle');
-assert(androidGradle.includes('versionCode 30'), 'Android versionCode must be 30');
-assert(androidGradle.includes('versionName "1.0.30"'), 'Android versionName must be 1.0.30');
+assert(androidGradle.includes('versionCode 31'), 'Android versionCode must be 31');
+assert(androidGradle.includes('versionName "1.0.31"'), 'Android versionName must be 1.0.31');
 
 const androidMetadata = read('android/app/release/output-metadata.json');
 /* 20 Nov 2026: output-metadata.json is written by a local release build and was last committed at 1.0.25 (store builds
    since then were made outside the repo), so it is reported, not required. */
 const metadataVersion = (androidMetadata.match(/"versionName": "([^"]+)"/) || [])[1];
-if (metadataVersion !== '1.0.30') console.log(`Note: android/app/release/output-metadata.json names ${metadataVersion || 'no version'} (a local release build rewrites it).`);
+if (metadataVersion !== '1.0.31') console.log(`Note: android/app/release/output-metadata.json names ${metadataVersion || 'no version'} (a local release build rewrites it).`);
 
 const iosProject = read('ios/App/App.xcodeproj/project.pbxproj');
-assert((iosProject.match(/CURRENT_PROJECT_VERSION = 31;/g) || []).length >= 2, 'iOS build number must be 31 (1.0.29 used build 30)');
-assert((iosProject.match(/MARKETING_VERSION = 1.0.30;/g) || []).length >= 2, 'iOS marketing version must be 1.0.30');
+assert((iosProject.match(/CURRENT_PROJECT_VERSION = 32;/g) || []).length >= 2, 'iOS build number must be 32 (1.0.30 used build 31)');
+assert((iosProject.match(/MARKETING_VERSION = 1.0.31;/g) || []).length >= 2, 'iOS marketing version must be 1.0.31');
 
 console.log('Changelog and version audit passed.');
