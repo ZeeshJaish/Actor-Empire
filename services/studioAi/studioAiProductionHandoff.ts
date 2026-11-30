@@ -9,6 +9,7 @@ import type {
 } from '../../types';
 import { createDeterministicId, createDeterministicRng } from '../deterministicRandom';
 import { upsertCanonicalIndustryProduction } from '../industryProductions';
+import { isPastFilmProduction } from '../pastFilms';
 import { createProductionCalendar } from '../productionCalendar';
 import { allocateProjectTitle, createProjectTitleReservations, rememberProjectTitles } from '../projectTitleGeneration';
 import { appendStudioAiProductionKey } from './studioAiProductionState';
@@ -102,8 +103,10 @@ export const handoffStudioAiGreenlights = (
 
     for (const commitment of greenlights) {
         const existing = findExistingProduction(world, commitment.id);
-        if (existing) {
-            studio = updateCommitment(studio, commitment.id, existing.id, input.absoluteWeek);
+        /* Phase 3b (26 Nov 2026): or one that is already a past film (pastFilms.ts): it is never made again */
+        const pastProductionId = existing ? null : createDeterministicId('studio_ai_production', studio.id, commitment.id);
+        if (existing || isPastFilmProduction(world.pastFilms, pastProductionId!)) {
+            studio = updateCommitment(studio, commitment.id, existing ? existing.id : pastProductionId!, input.absoluteWeek);
             continue;
         }
         const activeCount = Object.values(world.industryProductions || {}).filter(production => (

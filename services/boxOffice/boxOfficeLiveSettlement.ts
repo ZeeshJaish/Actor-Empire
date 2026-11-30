@@ -65,6 +65,15 @@ const amount = (n: number) => { if (!Number.isSafeInteger(n) || n < 0)
    writes them from 2b. Version 1 is unchanged. */
 const receiptSignature = (r: CinemaWeekResult, receiptVersion: 1 | 2 = 1) => serializeCinemaFacts({ week: r.absoluteWeek, epoch: r.live?.clockEpoch, tuning: r.tuningVersion, ...(receiptVersion === 2 ? {} : { fingerprint: r.inputFingerprint }),
     titles: [...r.titles].sort((a, b) => a.titleId.localeCompare(b.titleId)).map(({ countries, ...t }) => t), costs: [...new Set(r.costEvents.map(c => c.titleId))].sort().map(id => ({ titleId: id, total: sum(r.costEvents.filter(c => c.titleId === id).map(c => c.amountCents)) })) });
+/** A version 1 signature as version 2 would have made it (the same facts without the fingerprint), or null. */
+const signatureWithoutFingerprint = (signature: string): string | null => {
+    try {
+        const facts = JSON.parse(signature) as Record<string, unknown>;
+        if (!facts || typeof facts !== 'object' || Array.isArray(facts)) return null;
+        delete facts.fingerprint;
+        return serializeCinemaFacts(facts);
+    } catch { return null; }
+};
 /** One atomic candidate mutation. Caller persists it through existing verified save generations. */
 const commitCinemaWeekWithInput = (player: Player, result: CinemaWeekResult, readInput: () => CinemaWeekInput, reuseDetachedWeekCandidate = false, unexposedFreshResult = false, consumePrivateMarket = false): CinemaCommitResult => {
     const previous = player.world.cinemaMarket;
@@ -72,11 +81,18 @@ const commitCinemaWeekWithInput = (player: Player, result: CinemaWeekResult, rea
         throw new Error('Live cinema result requires migrated source');
     if (result.live.clockEpoch !== previous.clockEpoch)
         throw new Error('Cinema clock epoch conflict');
-    const signature = receiptSignature(result);
+    /* Phase 2b (2026-11-19): a result without an input fingerprint (the private path with receipt v2's writer on) is
+       signed and stored as a version 2 receipt; any other result exactly as before (version 1). */
+    const receiptVersion: 1 | 2 = result.inputFingerprint === '' ? 2 : 1;
+    const signature = receiptSignature(result, receiptVersion);
     const old = previous.weeks.find(w => w.clockEpoch === previous.clockEpoch && w.absoluteWeek === result.absoluteWeek);
     if (old) {
-        // a version 2 receipt (written from 2b) is compared the way it was signed: without the input fingerprint
-        if (old.receiptSignature !== (old.receiptVersion === 2 ? receiptSignature(result, 2) : signature))
+        // a version 2 receipt (written from 2b) is compared the way it was signed: without the input fingerprint.
+        // A version 1 receipt met by a result without a fingerprint is compared without its fingerprint too.
+        const same = old.receiptVersion === 2 ? old.receiptSignature === receiptSignature(result, 2)
+            : receiptVersion === 1 ? old.receiptSignature === signature
+            : signatureWithoutFingerprint(old.receiptSignature) === signature;
+        if (!same)
             throw new Error('Cinema committed receipt conflict');
         return { player, applied: false, receipt: old };
     }
@@ -276,7 +292,8 @@ const commitCinemaWeekWithInput = (player: Player, result: CinemaWeekResult, rea
         committed.push({ ...compactRow, soundtrackReceiptsCents: musicCents, ownerId: title.owner.id, ownerRoute: title.owner.route, costsCents: cost, investorPaidCents: investor, talentPaidCents: talent, actorPaidCents: actor, closed,
             screens: row.screens || 0 });
     }
-    const receipt = { id: `cinema:${state.clockEpoch}:${result.absoluteWeek}`, absoluteWeek: result.absoluteWeek, clockEpoch: state.clockEpoch, inputFingerprint: result.inputFingerprint, receiptSignature: signature, titles: committed };
+    const receipt = { id: `cinema:${state.clockEpoch}:${result.absoluteWeek}`, absoluteWeek: result.absoluteWeek, clockEpoch: state.clockEpoch, inputFingerprint: result.inputFingerprint,
+        ...(receiptVersion === 2 ? { receiptVersion: 2 as const } : {}), receiptSignature: signature, titles: committed };
     /* 16 Nov (final break test): a title that stopped being settled (its film left the market in an old save) stayed
        "in cinemas" for ever: 66 weeks in one test career, shown as a run in progress and kept in the save. A title that
        has played and then missed more than 4 settlements is closed at its window. A running film is settled every

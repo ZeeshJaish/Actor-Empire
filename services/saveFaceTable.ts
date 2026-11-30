@@ -10,6 +10,8 @@
      a 16-hex-digit hash of the picture. A picture whose key is already taken by a different picture stays inline.
    - The player's own avatar (top-level `avatar`, which can be an uploaded photo) always stays inline.
    - No generator seed keys: the reader never regenerates a picture, it only looks one up.
+   - 29 Nov 2026: `faces` is written in key order, so that the v6 save can keep it in buckets by key (saveV6/records.ts)
+     and a face that comes or goes changes only its own bucket. The order means nothing to the reader.
    This is a physical representation only (like savePayloadBlocks): the integrity manifest is made from the complete
    player, and every read puts the pictures back (resolveSaveFaceTable, in savePayloadBlocks' materialize and in
    imports) before the save is verified or used. In memory, every reference to one picture then shares one string.
@@ -101,5 +103,7 @@ export const packSaveFaceTable = <T extends object>(player: T): T => {
         return FACE_REFERENCE_PREFIX + key;
     }, []) as T;
     if (!references) return player;
-    return { ...(packed as object), faceTable: { v: FACE_TABLE_VERSION, faces } satisfies SaveFaceTable } as T;
+    const inKeyOrder: Record<string, string> = {};
+    for (const key of Object.keys(faces).sort()) inKeyOrder[key] = faces[key];
+    return { ...(packed as object), faceTable: { v: FACE_TABLE_VERSION, faces: inKeyOrder } satisfies SaveFaceTable } as T;
 };

@@ -10,7 +10,10 @@
    2b's pre-change copies, 3a's pre-v6 snapshot, 3b's year and version checkpoints. */
 
 export type RecoveryReason = 'LOAD_FAILED' | 'VERSION_FLAGGED';
-export type RecoveryPointKind = 'PREVIOUS';
+/** PREVIOUS: the A/B store's backup copy. PRE_CHANGE (Phase 2b, 2026-11-22): the copy kept just before the slot's first
+ *  format 2 save (services/saveGenerations.ts getPreChangeKeys), offered when the backup is gone or does not qualify. */
+/* PRE_V6 (Phase 3a, 2026-11-23): a v6 slot's A/B copies from before it moved to the new save (the pre-v6 snapshot). */
+export type RecoveryPointKind = 'PREVIOUS' | 'PRE_CHANGE' | 'PRE_V6';
 
 export interface RecoveryPoint {
     kind: RecoveryPointKind;
@@ -40,8 +43,8 @@ export const compareAppVersions = (left: string, right: string): number => {
 
 const weekIndex = (age: number, week: number): number => (Math.max(1, Math.round(age)) - 1) * 52 + (Math.max(1, Math.round(week)) - 1);
 
-export const pointFromCopy = (copy: { player: { age: number; currentWeek: number }; savedAt?: number | null; appVersion?: string | null }): RecoveryPoint => ({
-    kind: 'PREVIOUS',
+export const pointFromCopy = (copy: { player: { age: number; currentWeek: number }; savedAt?: number | null; appVersion?: string | null }, kind: RecoveryPointKind = 'PREVIOUS'): RecoveryPoint => ({
+    kind,
     age: Number(copy.player.age) || 1,
     week: Number(copy.player.currentWeek) || 1,
     savedAt: Number.isFinite(Number(copy.savedAt)) && copy.savedAt !== null ? Number(copy.savedAt) : null,

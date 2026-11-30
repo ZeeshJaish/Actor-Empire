@@ -3,13 +3,14 @@ import { NPC_DATABASE } from '../npcLogic';
 import { getGenderedAvatar, getPortraitsForWorker, isFaceStillWaiting, peopleForWorker, whenWaitingFacesDrawn } from '../npcAvatar';
 import { PORTRAIT_PENDING_PREFIX } from './weekAheadProtocol';
 import type { WeekAheadResult } from './weekAheadEngine';
-import { applyCareerPatches, unpackCareerPatches } from './careerPatch';
+import { applySentCareerPatches } from './careerPatch';
 import type { WeekAheadStageRequest, WeekAheadToMain, WeekAheadToWorker, WeekAheadVerifiedLive } from './weekAheadProtocol';
 import { exportSaveWriteRecord, persistSaveWriteRecord } from '../saveWriteLimits';
+import { getSaveWriterConfig } from '../saveWriterConfig';
 
 /** Phase 1 (2026-11-17), plan item 3: the worker gets the slot's learned write limit (it has no localStorage). */
-const withWriteRecord = (stage: WeekAheadStageRequest | null): WeekAheadStageRequest | undefined => (
-    stage ? { ...stage, writeRecord: exportSaveWriteRecord(stage.key) } : undefined
+const withWriteRecord = (stage: WeekAheadStageRequest | null): WeekAheadStageRequest | null => (
+    stage ? { ...stage, writeRecord: exportSaveWriteRecord(stage.key) } : null
 );
 
 /* Week Ahead, the main thread's side (2026-11-12). It keeps the worker one week ahead of the career on screen:
@@ -50,9 +51,39 @@ export interface WeekAheadTake {
     written: Promise<WeekAheadWriteOutcome> | null;
 }
 
+/* Phase 5, 5-1a (28 Nov 2026): a tap that comes while the worker is still preparing the week. The phone's worker is slower
+   than the main thread (Redmi 28 Nov: the first tap after opening took 2.45 / 8.0 / 28.3 / 44.0 s against main-path weeks of
+   1.67 / 5.1 / 20.0 / 41.6 s, and frank's 10.4 s against 4.9 was a double week: the tap waited the slot's week + 0.5 s, the
+   worker was not done, the main thread played the week again, and Week Ahead was off for the rest of the session). So the
+   tap waits only when the worker's week is expected to be ready, and taken, before the main thread could play it; else
+   the worker is stopped at once (fenced: it writes nothing) and the main thread plays the week, once. A stopped worker
+   is started again after that week (restartable), so Week Ahead stays on. */
+export interface WeekAheadTapPlan {
+    /** this slot's main-path week on this device (ms), the slot's own record */
+    mainWeekMs?: number;
+    /** how long this device's worker took to prepare this slot's last week (ms) */
+    workerWeekMs?: number;
+}
+/** the worker's expected rest is stretched by this before it is weighed against the main path */
+export const TAP_WAIT_FACTOR = 1.25;
+/** what taking a prepared week costs on top (Redmi 28 Nov: 0.3-1.6 s, about 8% of the main-path week) */
+export const tapTakeCostMs = (mainWeekMs: number): number => Math.max(500, mainWeekMs * 0.08);
+export const tapDecision = (elapsedMs: number, plan: WeekAheadTapPlan | undefined): { wait: boolean; remainingMs: number; capMs: number } => {
+    const main = Number(plan?.mainWeekMs), workerMs = Number(plan?.workerWeekMs);
+    const remainingMs = Number.isFinite(workerMs) && workerMs > 0 ? Math.max(0, workerMs - Math.max(0, elapsedMs)) : Infinity;
+    const wait = Number.isFinite(main) && main > 0 && Number.isFinite(remainingMs) && remainingMs * TAP_WAIT_FACTOR + tapTakeCostMs(main) < main;
+    return { wait, remainingMs, capMs: wait ? Math.round(remainingMs * 1.5 + 1000) : 0 };
+};
+
 export interface WeekAheadClient {
     noteCareer(player: Player): void;
-    take(player: Player, timeoutMs: number, write?: { key: string; live: WeekAheadVerifiedLive | null }): Promise<WeekAheadTake | null>;
+    take(player: Player, timeoutMs: number, write?: { key: string; live: WeekAheadVerifiedLive | null }, plan?: WeekAheadTapPlan): Promise<WeekAheadTake | null>;
+    /** Phase 5, 5-1a: the worker was stopped at a tap (not for a fault): a new client may start again after the week. */
+    restartable(): boolean;
+    /** Phase 5, 5-1b: the tap takes the week written ahead before the app closed. The worker (it may be preparing that same
+     *  week, holding a copy of the career) is stopped, so nothing more than that week's own copy is in memory; a new
+     *  client starts after the week (restartable). */
+    stopForStoredWeek(): void;
     /** The taken week was saved and is now on screen as this object. */
     committed(onScreen: Player): void;
     /** The taken week could not be used; the worker forgets it. */
@@ -94,8 +125,9 @@ export const isWeekAheadPreparing = (): boolean => {
 export const createWeekAheadClient = (
     createWorker: () => Worker,
     report: (event: string, detail?: Record<string, unknown>) => void = () => {},
-    /** Where the prepared week may be written ahead: the slot's save key and its verified live copy now. */
-    stageTarget: () => WeekAheadStageRequest | null = () => null,
+    /** Where the prepared week may be written ahead: the slot's save key and its verified live copy now. basis (Phase 5,
+     *  5-1b): the career the week was made from, so App can say whether it is exactly that live copy (`reopen`). */
+    stageTarget: (basis: Player) => WeekAheadStageRequest | null = () => null,
     policy: WeekAheadPolicy = WEEK_AHEAD_POLICY,
 ): WeekAheadClient => {
     let worker: Worker | null = null;
@@ -123,7 +155,7 @@ export const createWeekAheadClient = (
         const id = current.id;
         settleTimer = setTimeout(() => {
             settleTimer = null;
-            if (current?.id === id && current.done && !current.settled && active()) { current.settled = true; post({ kind: 'settle', id }); }
+            if (current?.id === id && current.done && !current.settled && active()) { current.settled = true; post({ kind: 'settle', id, stage: withWriteRecord(stageTarget(current.basis)) }); }
         }, policy.settleAfterMs);
     };
     /** Stop a week still being prepared (it would be thrown away); a prepared one stays for the tap. */
@@ -168,7 +200,7 @@ export const createWeekAheadClient = (
         const id = ++seq;
         discardCurrent();
         // 21 Nov 2026: a face nobody has read yet goes as a pending mark, so sending the list draws nothing (npcAvatar.ts)
-        if (!post({ kind: 'speculate', id, player, npcs: peopleForWorker(NPC_DATABASE as unknown[], PORTRAIT_PENDING_PREFIX), stage: withWriteRecord(stageTarget()) })) { current = null; return false; }
+        if (!post({ kind: 'speculate', id, player, npcs: peopleForWorker(NPC_DATABASE as unknown[], PORTRAIT_PENDING_PREFIX) })) { current = null; return false; }
         current = { id, basis: player, done: false, npcRefs: (NPC_DATABASE as unknown[]).slice(), settled: false, startedAt: Date.now() };
         return true;
     };
@@ -214,7 +246,7 @@ export const createWeekAheadClient = (
                 case 'staged':
                     // Phase 1 (2026-11-17): what the worker learned about this slot's writes is kept here.
                     if (message.key) persistSaveWriteRecord(message.key, message.writeRecord);
-                    report(message.ok ? 'week_ahead_staged' : 'week_ahead_stage_skipped', { ms: message.ms, ...(message.message ? { message: message.message } : {}) });
+                    report(message.ok ? 'week_ahead_staged' : 'week_ahead_stage_skipped', { ms: message.ms, ...(message.message ? { message: message.message } : {}), ...(message.ok ? { reopen: message.reopen === true } : {}) });
                     break;
                 case 'written': {
                     const resolve = writes.get(message.id);
@@ -236,7 +268,8 @@ export const createWeekAheadClient = (
         worker.onmessageerror = () => giveUp('a message could not be read');
         // Portraits first: the worker loads the game code only after it has them (see weekAhead.worker.ts).
         // Phase 1 (2026-11-17): the load-time faces and the NPC list's faces, not every face of the session.
-        if (!post({ kind: 'init', portraits: getPortraitsForWorker(NPC_DATABASE as unknown[]), npcs: peopleForWorker(NPC_DATABASE as unknown[], PORTRAIT_PENDING_PREFIX) })) giveUp('init could not be sent');
+        // Phase 2b (2026-11-19): the session's format 2 writers, so the prepared week writes what the main path would.
+        if (!post({ kind: 'init', portraits: getPortraitsForWorker(NPC_DATABASE as unknown[]), npcs: peopleForWorker(NPC_DATABASE as unknown[], PORTRAIT_PENDING_PREFIX), writers: { ...getSaveWriterConfig() } })) giveUp('init could not be sent');
     }
 
     /** Back on screen or on Home: the career on screen is sent at once if nothing is prepared for it; a prepared
@@ -260,7 +293,7 @@ export const createWeekAheadClient = (
                 if (latest === player && active() && !(current && onlyCarriedFieldsDiffer(current.basis, player))) send(player);
             }, policy.quietMs);
         },
-        async take(player, timeoutMs, write) {
+        async take(player, timeoutMs, write, plan) {
             if (!ready || unusable || !worker) return null;
             const started = Date.now();
             clearSettle();
@@ -269,6 +302,20 @@ export const createWeekAheadClient = (
                wait up to 90 s (field waits of 23, 42 and 48 s). */
             if (!current || !onlyCarriedFieldsDiffer(current.basis, player) || !npcListUnchangedSince(current.npcRefs)) {
                 return null;
+            }
+            /* Phase 5, 5-1a: the week is still being prepared. Wait only when it is expected to be taken before the main
+               thread could play it; else stop the worker now and let the main thread play the week, once. */
+            let waitCapMs = timeoutMs;
+            if (!current.done) {
+                const elapsedMs = Date.now() - current.startedAt;
+                const decision = tapDecision(elapsedMs, plan);
+                if (!decision.wait) {
+                    discardCurrent();
+                    report('week_ahead_stopped_at_tap', { elapsed_ms: elapsedMs, remaining_ms: Number.isFinite(decision.remainingMs) ? Math.round(decision.remainingMs) : null, main_week_ms: plan?.mainWeekMs ?? null });
+                    giveUp('stopped_at_tap');
+                    return null;
+                }
+                waitCapMs = Math.min(timeoutMs, decision.capMs);
             }
             const { id, basis } = current!;
             let written: Promise<WeekAheadWriteOutcome> | null = null;
@@ -288,7 +335,7 @@ export const createWeekAheadClient = (
                    fallback write reads the changed live copy and writes anyway). A stopped worker writes nothing, and its
                    copy of the career is freed before the main thread plays the week. Week Ahead stays off until this career
                    is opened again (a new client is made then). */
-                const timer = setTimeout(() => { replies.delete(id); giveUp('take_timeout'); resolve(null); }, timeoutMs);
+                const timer = setTimeout(() => { replies.delete(id); giveUp('take_timeout'); resolve(null); }, waitCapMs);
                 replies.set(id, value => { clearTimeout(timer); resolve(value); });
                 const sent = post({ kind: 'take', id, write: write ? { ...write, totalPlayTimeMs: player.totalPlayTimeMs, writeRecord: exportSaveWriteRecord(write.key) } : undefined });
                 if (!sent) { replies.delete(id); clearTimeout(timer); resolve(null); }
@@ -302,10 +349,10 @@ export const createWeekAheadClient = (
                 return null;
             }
             // The week's player: rebuilt from the career this request was made from, when sent as patches (the
-            // untouched parts stay the very same objects on this side).
+            // untouched parts stay the very same objects on this side). Phase 5 (5-2c): either form (table or packed).
             let weekPlayer: Player | undefined;
             try {
-                weekPlayer = reply.playerPatches ? applyCareerPatches(basis, unpackCareerPatches(reply.playerPatches)) : reply.result.player;
+                weekPlayer = reply.playerPatches ? applySentCareerPatches(basis, reply.playerPatches) : reply.result.player;
             } catch (error) {
                 report('week_ahead_patch_failed', { message: error instanceof Error ? error.message : String(error) });
                 weekPlayer = undefined;
@@ -331,7 +378,7 @@ export const createWeekAheadClient = (
             clearSettle();
             const id = ++seq;
             // The next week starts at once from the week just taken (no copy sent); it settles like any other.
-            if (post({ kind: 'continue', id, stage: withWriteRecord(stageTarget()) })) current = { id, basis: onScreen, done: false, npcRefs: (NPC_DATABASE as unknown[]).slice(), settled: false, startedAt: Date.now() };
+            if (post({ kind: 'continue', id })) current = { id, basis: onScreen, done: false, npcRefs: (NPC_DATABASE as unknown[]).slice(), settled: false, startedAt: Date.now() };
             else current = null;
         },
         abandon() {
@@ -372,6 +419,12 @@ export const createWeekAheadClient = (
             preparingChecks.delete(preparingCheck);
         },
         state: () => ({ ready, unusable, preparing: Boolean(current && !current.done), prepared: Boolean(current?.done) }),
+        restartable: () => unusable === 'stopped_at_tap' || unusable === 'stopped_for_stored_week',
+        stopForStoredWeek() {
+            if (unusable || !worker) return;
+            discardCurrent();
+            giveUp('stopped_for_stored_week');
+        },
         drainEngineStats: () => {
             const stats = { busyMs: Math.round(engineBusyMs), discardedMs: Math.round(engineDiscardedMs) };
             engineBusyMs = 0; engineDiscardedMs = 0;

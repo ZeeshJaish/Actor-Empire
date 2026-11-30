@@ -2,6 +2,7 @@ import { getRivalBooksDebtDollars } from './rivalBooks';
 import type { Player } from '../types';
 import { formatGenreLabel } from './genreCatalog';
 import { getHistoricalCatalogueTitles } from './historicalCatalogue';
+import { readStudioPastFilmIds } from './pastFilms';
 import { isOutsideOriginal } from './outsideOriginals';
 
 /**
@@ -166,7 +167,8 @@ export const getOriginalsStudios = (player: Player): OriginalsStudioCard[] => {
         if (!ai || ai.controller === 'PLAYER' || ai.status !== 'ACTIVE') return [];
         const venture = (ventures as any)[id];
         const isVenture = Boolean(venture) || ai.origin === 'NPC_VENTURE' || id.startsWith('npc_venture_');
-        const activeWork = productions.filter((production: any) => production.producerStudioId === id && !['DELIVERED', 'CANCELLED'].includes(production.status)).length + (madeForPlatform.get(id) || 0);
+        const activeWork = productions.filter((production: any) => production.producerStudioId === id && !['DELIVERED', 'CANCELLED'].includes(production.status)).length
+            + readStudioPastFilmIds(player.world?.pastFilms, id).length + (madeForPlatform.get(id) || 0);
         if (isVenture) {
             /* the same bar the rival platforms use */
             const cash = Number(venture?.cashReserve ?? studio.cashReserve ?? 0);

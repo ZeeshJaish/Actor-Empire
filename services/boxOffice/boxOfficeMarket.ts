@@ -7,6 +7,7 @@ import { splitRealizedCinemaGross } from './boxOfficeSettlement';
 import { quoteCinemaSupply } from './boxOfficeSupply';
 import { planCinemaBookings, cinemaOperatingCostPerShow } from './boxOfficeBooking';
 import type { CinemaAdmissionAllocation, CinemaWeekInput, CinemaWeekResult } from './boxOfficeTypes';
+import { getSaveWriterConfig } from '../saveWriterConfig';
 
 const group = <T>(rows:readonly T[],key:(r:T)=>string):Map<string,T[]> => {
     const result=new Map<string,T[]>();for(const row of rows){const id=key(row);const list=result.get(id)||[];list.push(row);result.set(id,list)}return result;
@@ -178,7 +179,11 @@ const fingerprint = (value:unknown):string => {
     return `cinema-input-v2:${cinemaKeyPieces(0,0,pieces).toString(16)}`;
 };
 
-const calculateCinemaWeek = (input:CinemaWeekInput):CinemaWeekResult => {
+/* Week-speed Phase 2b (2026-11-19), cinema receipt v2 (C5(a)): with its writer on, the private week path (a live
+   result only the week's own settlement sees) skips the input fingerprint, a diagnostic hash of the whole week input
+   (~70 ms a week on the M4). Its receipt is then signed without it (receiptVersion 2). Every other caller, and every
+   result while the writer is off, keeps the fingerprint. */
+const calculateCinemaWeek = (input:CinemaWeekInput, skipInputFingerprint = false):CinemaWeekResult => {
     input=reconcilePopulation(input);
     validate(input);
     const supply=input.supply ? structuredClone(input.supply) : quoteCinemaSupply(input);
@@ -354,7 +359,7 @@ const calculateCinemaWeek = (input:CinemaWeekInput):CinemaWeekResult => {
         affinities:input.marketState?.affinities || [],runs},new Set([...snapshot.titles,...retained].map(t=>t.titleId)));
     cohorts.forEach(c=>{c.unspentCents=c.walletCents-c.spentCents;if(c.unspentCents<0||c.usedMinutes>c.leisureMinutes)throw new Error('Cinema resource conservation failed')});
     for(const s of supplyRows)if(s.admissions>s.seats||s.usedScreenMinutes>s.availableScreenMinutes)throw new Error('Cinema physical conservation failed');
-    return {absoluteWeek:input.absoluteWeek,tuningVersion:input.tuningVersion,mode:input.live?'LIVE':'SHADOW',...(input.live?{live:{...input.live}}:{}),inputFingerprint:fingerprint(input),titles,cohorts,supply:supplyRows.sort((a,b)=>a.poolId.localeCompare(b.poolId)),
+    return {absoluteWeek:input.absoluteWeek,tuningVersion:input.tuningVersion,mode:input.live?'LIVE':'SHADOW',...(input.live?{live:{...input.live}}:{}),inputFingerprint:skipInputFingerprint&&input.live?'':fingerprint(input),titles,cohorts,supply:supplyRows.sort((a,b)=>a.poolId.localeCompare(b.poolId)),
         allocations:allocations.sort((a,b)=>a.titleId.localeCompare(b.titleId)||a.cohortId.localeCompare(b.cohortId)||a.poolId.localeCompare(b.poolId)||a.kind.localeCompare(b.kind)),
         exhibition, costEvents:costEvents.sort((a,b)=>a.id.localeCompare(b.id)),nextState:{...compact,titles:[...compact.titles].sort((a,b)=>a.titleId.localeCompare(b.titleId)),
             runs:[...compact.runs].sort((a,b)=>a.titleId.localeCompare(b.titleId)||a.poolId.localeCompare(b.poolId))}};
@@ -364,4 +369,4 @@ const calculateCinemaWeek = (input:CinemaWeekInput):CinemaWeekResult => {
 export const simulateCinemaWeek = (input:CinemaWeekInput):CinemaWeekResult => issueCinemaResult(calculateCinemaWeek(input));
 
 /** Internal synchronous consumption only. This unissued proposal cannot pass public commit. */
-export const consumeUnexposedCinemaWeek = <T>(input:CinemaWeekInput, consume:(result:CinemaWeekResult)=>T):T => consume(calculateCinemaWeek(input));
+export const consumeUnexposedCinemaWeek = <T>(input:CinemaWeekInput, consume:(result:CinemaWeekResult)=>T):T => consume(calculateCinemaWeek(input, getSaveWriterConfig().cinemaReceiptV2));

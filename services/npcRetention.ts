@@ -60,6 +60,8 @@ export const collectReferencedNpcIds = (player: Player): Set<string> => {
     for (const rel of rows(player.relationships)) add(rel?.id, rel?.npcId, rel?.sourceNpcId);
     for (const value of projectReferences(player)) { project(value); project(value?.projectDetails); }
     for (const booking of rows(player.world?.talentBookings)) add(booking?.npcId);
+    /* Phase 3b (26 Nov 2026): the people of finished films whose bookings are no longer kept (finishedAtRest.ts) */
+    for (const talentId of rows(player.world?.pastBookedTalentIds)) add(talentId);
     for (const universe of Object.values(player.world?.universes || {}) as any[]) {
         for (const character of rows(universe?.roster)) add(character?.actorId, character?.id);
     }
@@ -132,8 +134,27 @@ export const recoverNpcProfilesFromPrevious = (current: Player, previous: Player
     return recovered.length ? { ...current, flags: { ...current.flags, extraNPCs: [...existing, ...recovered] } } : current;
 };
 
+/* 29 Nov 2026: an installed country pack's actors (mod_actor_<pack>_<n>) stay like the built-in list. Before, they were kept
+   only inside the most recent others (360 in the save, 240 in the week's trims), and the next load or screen update made the
+   dropped ones again from the catalogue with new random fame, openness and genre XP: on ver (17 packs) 405 of them at every
+   save, so their numbers jumped, their weekly growth was lost, and right after Age Up they were missing from the pool. They
+   have their own places, so the other actors keep all of theirs. A pack no longer installed is trimmed as before. */
+const installedPackActorTest = (player: Player): ((id: string) => boolean) => {
+    const packs = new Set(rows(player.flags?.enabledGlobalActorPacks).filter((id): id is string => typeof id === 'string' && id.length > 0));
+    if (!packs.size) return () => false;
+    return id => {
+        if (!id.startsWith('mod_actor_')) return false;
+        const rest = id.slice('mod_actor_'.length);
+        const cut = rest.lastIndexOf('_');
+        return cut > 0 && /^\d+$/.test(rest.slice(cut + 1)) && packs.has(rest.slice(0, cut));
+    };
+};
+
+export const isInstalledPackActorId = (player: Player, id: unknown): boolean => typeof id === 'string' && installedPackActorTest(player)(id);
+
 export const retainReferencedNpcProfiles = (player: Player, candidates: NPCActor[], recentLimit: number): NPCActor[] => {
     const referenced = collectReferencedNpcIds(player);
+    const installed = installedPackActorTest(player);
     const byId = new Map<string, NPCActor>();
     const deceased = deceasedIds(player);
     for (const contract of contractsFor(player)) {
@@ -142,9 +163,9 @@ export const retainReferencedNpcProfiles = (player: Player, candidates: NPCActor
     // The current saved profile wins over an older contract snapshot.
     for (const npc of rows(candidates)) if (npc?.id && !deceased.has(npc.id)) byId.set(npc.id, npc);
     const unique = [...byId.values()];
-    const unreferenced = unique.filter(npc => !referenced.has(npc.id));
+    const unreferenced = unique.filter(npc => !referenced.has(npc.id) && !installed(npc.id));
     const recent = new Set((recentLimit > 0 ? unreferenced.slice(-recentLimit) : []).map(npc => npc.id));
-    return unique.filter(npc => referenced.has(npc.id) || recent.has(npc.id));
+    return unique.filter(npc => referenced.has(npc.id) || installed(npc.id) || recent.has(npc.id));
 };
 
 /** Display-only evidence. A name is never promoted into invented skills or a new actor. */

@@ -1,3 +1,4 @@
+import { readStudioPastFilmIds } from '../pastFilms';
 import { getRivalBooksDebtDollars } from '../rivalBooks';
 import type { NPCStudioState, Player } from '../../types';
 import { resolveStudioAiController } from '../studioAi/studioAiControl';
@@ -46,9 +47,9 @@ export const adaptStudioIntelligenceContext = (
     );
     const intent = strategyIntent(ai.profile.strategy);
     const intelligence = ai.intelligence!;
-    const activeCommitmentIds = Object.values(player.world.industryProductions || {})
+    const activeCommitmentIds = [...Object.values(player.world.industryProductions || {})
         .filter(production => production.producerStudioId === studio.id && !['DELIVERED', 'CANCELLED'].includes(production.status))
-        .map(production => production.id)
+        .map(production => production.id), ...readStudioPastFilmIds(player.world.pastFilms, studio.id)]
         .sort();
     const recentResultStrength = clampIndustryScore(
         42 + Math.min(28, (studio.recentHits || 0) * 7) - Math.min(22, (studio.flops || 0) * 3),

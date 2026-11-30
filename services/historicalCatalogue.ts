@@ -5,6 +5,7 @@ import type {
 import { createDeterministicId, createDeterministicRng, hashDeterministicSeed } from './deterministicRandom';
 import { getAbsoluteWeek } from './legacyLogic';
 import { memoizeWeekFunction } from './weekMemo';
+import { readPastFilms } from './pastFilms';
 
 const TARGET_RELEASED_TITLES = 2_000;
 const GENRES: Genre[] = [
@@ -181,7 +182,23 @@ const buildSavedReleasedTitles = (player: Player): Map<string, HistoricalCatalog
             }
         });
     });
+    /* Phase 3b (26 Nov 2026): the rivals' past films are no longer production records (pastFilms.ts). They are met where
+       they were, in the registry's order by production id. */
+    const past = readPastFilms(player.world.pastFilms);
+    let nextPast = 0;
+    const addPastBefore = (productionId: string | null): void => {
+        while (nextPast < past.length && (productionId === null || past[nextPast].productionId < productionId)) {
+            const film = past[nextPast++];
+            if (film.releasedAtAbsoluteWeek > now) continue;
+            add({ id: film.projectId, canonicalProjectId: film.projectId, title: film.title, genre: film.genre, projectType: film.projectType,
+                producerStudioId: film.studioId, studioId: film.studioId,
+                year: Math.floor(film.releasedAtAbsoluteWeek / 52) + 1,
+                weekReleased: film.releasedAtAbsoluteWeek % 52 + 1,
+                mediaType: film.projectType }, 'PRODUCTION');
+        }
+    };
     Object.values(player.world.industryProductions || {}).forEach(production => {
+        addPastBefore(production.id);
         const releasedAt = production.studioAiExecution?.result?.releasedAtAbsoluteWeek
             ?? production.updatedAtAbsoluteWeek;
         if (production.status !== 'RELEASED'
@@ -193,6 +210,7 @@ const buildSavedReleasedTitles = (player: Player): Map<string, HistoricalCatalog
             weekReleased: absoluteWeek % 52 + 1,
             mediaType: production.projectType }, 'PRODUCTION');
     });
+    addPastBefore(null);
     return titles;
 };
 
@@ -200,21 +218,21 @@ const buildSavedReleasedTitles = (player: Player): Map<string, HistoricalCatalog
    about 8 times a game week (the AI catalogue's historical index, title routes, the viewing seed, the weekly chart,
    licence pools, Originals studios): ~32 ms M4 a late week. Inside a week's memo scope (weekMemo.ts) they are built
    once per set of the parts the builder reads, each passed in by identity: the player's age and week (by value),
-   world.projects, activeReleases, pastProjects, flags.legacyStudioProjects, businesses, world.industryProductions and
-   world.studios (names). The builder and savedTitle read nothing else of the player. Outside a scope (screens),
+   world.projects, activeReleases, pastProjects, flags.legacyStudioProjects, businesses, world.industryProductions,
+   world.studios (names) and world.pastFilms. The builder and savedTitle read nothing else of the player. Outside a scope (screens),
    nothing changes. A hit hands every caller the same title objects in a new Map; no caller changes them.
    Check mode (tools only) builds every hit again and compares the two as JSON (entries, so the Map is compared). */
 const savedReleasedTitleEntries = memoizeWeekFunction('savedReleasedTitles', (
     age: number, currentWeek: number, projects: unknown, activeReleases: unknown, pastProjects: unknown,
-    legacyStudioProjects: unknown, businesses: unknown, industryProductions: unknown, studios: unknown,
+    legacyStudioProjects: unknown, businesses: unknown, industryProductions: unknown, studios: unknown, pastFilms: unknown,
 ): Array<[string, HistoricalCatalogueTitle]> => [...buildSavedReleasedTitles({
     age, currentWeek, activeReleases, pastProjects, businesses,
     flags: { legacyStudioProjects },
-    world: { projects, industryProductions, studios },
+    world: { projects, industryProductions, studios, pastFilms },
 } as unknown as Player).entries()]);
 const collectSavedReleasedTitles = (player: Player): Map<string, HistoricalCatalogueTitle> => new Map(savedReleasedTitleEntries(
     player.age, player.currentWeek, player.world.projects, player.activeReleases, player.pastProjects,
-    player.flags?.legacyStudioProjects, player.businesses, player.world.industryProductions, player.world.studios,
+    player.flags?.legacyStudioProjects, player.businesses, player.world.industryProductions, player.world.studios, player.world.pastFilms,
 ));
 
 const FICTIONAL_REGIONAL_PRODUCERS: HistoricalCatalogueProducer[] = [

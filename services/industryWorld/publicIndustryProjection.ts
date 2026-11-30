@@ -5,6 +5,7 @@ import type {
     Player,
     WorldState,
 } from '../../types';
+import { readPastFilms } from '../pastFilms';
 
 const toAbsoluteWeek = (year: number, week: number) => ((Math.max(1, year) - 1) * 52) + (Math.max(1, week) - 1);
 const toYearWeek = (absoluteWeek: number) => ({
@@ -101,7 +102,7 @@ export const buildPublicIndustryProjection = (player: Player, projectId: string)
     const isTheatrical = Boolean(project && project.releaseStrategy !== 'STREAMING_ONLY' && project.boxOffice > 0);
     return {
         projectId,
-        productionId: production?.id || null,
+        productionId: production?.id || readPastFilms(player.world.pastFilms).find(film => film.projectId === projectId)?.productionId || null,
         imdb: project ? { projectId, project } : null,
         boxOffice: isTheatrical && project ? { projectId, project } : null,
         awards: project?.awardProfile ? { projectId, project } : null,

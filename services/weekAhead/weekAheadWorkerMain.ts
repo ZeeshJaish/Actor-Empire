@@ -4,16 +4,20 @@ import { prepareProcessedWeekForUi } from '../playerUiState';
 import { restoreNpcDatabase, runWeekAhead, WeekAheadCancelled, type NpcDatabaseSnapshot, type WeekAheadPortraitRequest, type WeekAheadResult } from './weekAheadEngine';
 import type { WeekAheadStageRequest, WeekAheadToMain, WeekAheadToWorker, WeekAheadWriteRequest } from './weekAheadProtocol';
 import { adoptIssuedManifest } from '../saveIntegrity';
-import { getVerifiedLiveSave, promoteStagedGameData, saveVerifiedGameData, setVerifiedLiveSave, stageVerifiedGameData } from '../storage';
+import { getVerifiedLiveSave, installOwnCopyV6Writer, promoteStagedGameData, saveVerifiedGameData, setVerifiedLiveSave, stageVerifiedGameData } from '../storage';
 import { exportSaveWriteRecord, importSaveWriteRecord } from '../saveWriteLimits';
+import { setSaveWriterConfig } from '../saveWriterConfig';
 import type { StagedSaveGeneration } from '../saveGenerations';
-import { diffCareer, packCareerPatches, type PackedCareerPatches } from './careerPatch';
+import { careerTableTransfer, checkedSentPatches, isCareerPatchTable, type SentCareerPatches } from './careerPatch';
+import { reopenWeekOf } from './reopenWeek';
+import { APP_DISPLAY_VERSION } from '../appVersion';
 
 /* Week Ahead worker (2026-11-12): holds one private copy of the open career and prepares its next week while
    the player reads the current one. Only the newest request is worked on; an older one stops at its next step.
    Nothing here writes to storage: the main thread saves the week it takes, through its usual save path. */
 
-const post = (message: WeekAheadToMain) => (self as unknown as { postMessage: (m: unknown) => void }).postMessage(message);
+/** transfer (Phase 5, 5-2c): buffers handed over to the main thread instead of copied (unusable here afterwards). */
+const post = (message: WeekAheadToMain, transfer?: ArrayBuffer[]) => (self as unknown as { postMessage: (m: unknown, t?: ArrayBuffer[]) => void }).postMessage(message, transfer ?? []);
 
 /** The main thread rolled its NPC list when its code loaded; the same people get the same numbers here. The
  *  objects stay the same (other lists made at load point at them), only their contents are replaced. */
@@ -40,22 +44,35 @@ export const startWeekAheadWorker = (
     loadMisses: number,
 ): void => {
     const scope = self as unknown as { onmessage: ((event: MessageEvent<WeekAheadToWorker>) => void) | null };
+    /* Phase 2b (2026-11-19): the main thread's format 2 writers for this session (off when it sends none) */
+    setSaveWriterConfig(init.writers);
+    installOwnCopyV6Writer();
     const mismatch = adoptMainNpcList(init.npcs);
     if (mismatch) { post({ kind: 'unusable', reason: mismatch }); return; }
 
     let latestId = 0;
-    let running: { id: number; cancelled: boolean; settleOnDone: boolean } | null = null;
-    let pending: { id: number; input: Player | 'CONTINUE'; stage?: WeekAheadStageRequest; settle: boolean } | null = null;
+    /** settle: write it ahead as soon as it is prepared, there (asked for before it was). */
+    let running: { id: number; cancelled: boolean; settle: { stage: WeekAheadStageRequest | null } | null } | null = null;
+    let pending: { id: number; input: Player | 'CONTINUE'; settle: { stage: WeekAheadStageRequest | null } | null } | null = null;
     /** The prepared week written ahead (not live) for a request id, or being written. */
     const stagings = new Map<number, Promise<{ key: string; staged: StagedSaveGeneration } | null>>();
     /** A prepared week. Its patches and its write-ahead wait for 'settle' (basis: the career it started from). */
     let finished: {
-        id: number; result: WeekAheadResult; npcBefore: NpcDatabaseSnapshot; patches: PackedCareerPatches | null;
-        basis: Player | null; stage?: WeekAheadStageRequest; settled: boolean;
+        id: number; result: WeekAheadResult; npcBefore: NpcDatabaseSnapshot; patches: SentCareerPatches | null;
+        basis: Player | null; settled: boolean;
     } | null = null;
     /** The last week the main thread took: the next run starts from it when the main thread says CONTINUE. */
     let lastTaken: WeekAheadResult | null = null;
     const takeWaiters = new Map<number, WeekAheadWriteRequest | undefined>();
+    /** 25 Nov 2026 (v6 memory): weeks being written. A v6 save makes its text piece by piece, so the career it writes must
+     *  not change until it has settled; the run that goes on from that very career (CONTINUE) waits for it here. The main
+     *  thread already asks for that run only after 'written', so this waits only if that ever changes. */
+    let writing = 0;
+    const holdWhileWriting = (work: Promise<unknown>) => {
+        writing += 1;
+        const over = () => { writing -= 1; pump(); };
+        work.then(over, over);
+    };
     const portraitWaiters = new Map<number, (drawn: Record<string, string>) => void>();
     let portraitRequestSeq = 0;
 
@@ -92,7 +109,8 @@ export const startWeekAheadWorker = (
         }
         // The main thread rebuilds the player from the career it sent; the play time it carries itself.
         try {
-            if (patches) post({ kind: 'result', id, result: { ...result, player: undefined }, playerPatches: patches });
+            // Phase 5 (5-2c): the table's integer lists and numbers are handed over, not copied.
+            if (patches) post({ kind: 'result', id, result: { ...result, player: undefined }, playerPatches: patches }, isCareerPatchTable(patches) ? careerTableTransfer(patches) : undefined);
             else post({ kind: 'result', id, result });
         } catch (error) {
             // Nothing is written: the main thread plays this week itself, at once.
@@ -109,11 +127,11 @@ export const startWeekAheadWorker = (
         stagings.delete(id);
         // Phase 1 (2026-11-17): this slot's learned write limit, as the main thread knows it.
         importSaveWriteRecord(write.key, write.writeRecord);
-        void (async () => {
+        holdWhileWriting((async () => {
             const stage = staging ? await staging.catch(() => null) : null;
             if (stage && stage.key === write.key) {
                 try {
-                    const committed = await promoteStagedGameData(write.key, stage.staged);
+                    const committed = await promoteStagedGameData(write.key, stage.staged, write.live);
                     return { committed, promoted: true };
                 } catch { /* not promoted: written below, but only on the live copy captured at the tap */ }
             }
@@ -132,39 +150,53 @@ export const startWeekAheadWorker = (
             post({ kind: 'written', id, ok: true, committed, promoted, ms: Math.round(performance.now() - started), writeRecord: exportSaveWriteRecord(write.key) });
         }, error => {
             post({ kind: 'written', id, ok: false, message: error instanceof Error ? `${error.name}: ${error.message}` : String(error), ms: Math.round(performance.now() - started), writeRecord: exportSaveWriteRecord(write.key) });
-        });
+        }));
     };
     /** Writes the prepared week ahead, not live, so tapping only has to switch the head. */
-    const stageAhead = (id: number, result: WeekAheadResult, stage: WeekAheadStageRequest | undefined) => {
+    const stageAhead = (id: number, result: WeekAheadResult, stage: WeekAheadStageRequest | null) => {
         if (!stage || !stage.live || !result.retainPrevious) return;
         const started = performance.now();
         importSaveWriteRecord(stage.key, stage.writeRecord);
+        /* Phase 5, 5-1b: what else the week brought goes with it, when it may be used after the app opens again */
+        const stagedWeek = stage.reopen ? reopenWeekOf(result, APP_DISPLAY_VERSION) : null;
         const staging = stageVerifiedGameData(stage.key, result.player, result.manifest, stage.live, {
             needsRecoveryCheckpoint: result.needsRecoveryCheckpoint,
+            ...(stagedWeek ? { stagedWeek } : {}),
         }).then(staged => {
-            post({ kind: 'staged', id, ok: true, ms: Math.round(performance.now() - started), key: stage.key, writeRecord: exportSaveWriteRecord(stage.key) });
+            post({ kind: 'staged', id, ok: true, ms: Math.round(performance.now() - started), key: stage.key, writeRecord: exportSaveWriteRecord(stage.key), reopen: Boolean(stagedWeek) });
             return { key: stage.key, staged };
         }, error => {
             post({ kind: 'staged', id, ok: false, ms: Math.round(performance.now() - started), message: error instanceof Error ? error.message : String(error), key: stage.key, writeRecord: exportSaveWriteRecord(stage.key) });
             return null;
         });
         stagings.set(id, staging);
+        holdWhileWriting(staging);
     };
 
-    /** Patches against the career the week started from, then the write-ahead. */
-    const settle = (week: NonNullable<typeof finished>) => {
+    /** Patches against the career the week started from, then the write-ahead (on top of the live copy of now). */
+    const settle = (week: NonNullable<typeof finished>, stage: WeekAheadStageRequest | null) => {
         if (week.settled) return;
         week.settled = true;
         if (week.basis) {
-            try { week.patches = packCareerPatches(diffCareer(week.basis, week.result.player)); } catch { week.patches = null; }
+            /* Phase 5 (5-2c): the patches as they will be sent (the table form, else the packed form), checked here first:
+               the career rebuilt from the basis with them is exactly the prepared week, or the whole week is sent and a
+               non-fatal says why (sent with the week, recorded if the week is taken). */
+            try {
+                const checked = checkedSentPatches(week.basis, week.result.player);
+                week.patches = checked.sent;
+                if (checked.problem) {
+                    week.result.nonFatals.push({ name: 'Error', message: checked.problem, label: 'week_ahead_patch_check', context: { form: checked.form, patches: checked.patches } });
+                }
+            } catch { week.patches = null; }
             week.basis = null;
         }
-        stageAhead(week.id, week.result, week.stage);
+        stageAhead(week.id, week.result, stage);
     };
 
     let pendingNpcs: unknown[] | null = null;
     const pump = () => {
         if (running || !pending) return;
+        if (writing > 0 && pending.input === 'CONTINUE') return; // goes on when the write has settled (holdWhileWriting)
         const job = pending;
         pending = null;
         if (pendingNpcs) {
@@ -180,7 +212,7 @@ export const startWeekAheadWorker = (
             lastTaken = null;
         } else input = job.input;
         let basis: Player | null = input;
-        const run = { id: job.id, cancelled: false, stage: job.stage, settleOnDone: job.settle };
+        const run = { id: job.id, cancelled: false, settle: job.settle };
         running = run;
         const startedAt = performance.now();
         void runWeekAhead(input, {
@@ -197,11 +229,11 @@ export const startWeekAheadWorker = (
                 takeWaiters.delete(run.id);
                 post({ kind: 'failed', id: run.id, reason: 'REPLACED' });
             } else {
-                finished = { id: run.id, result, npcBefore, patches: null, basis: weekBasis, stage: run.stage, settled: false };
+                finished = { id: run.id, result, npcBefore, patches: null, basis: weekBasis, settled: false };
                 post({ kind: 'done', id: run.id, ms: Math.round(performance.now() - startedAt), timings: result.timings });
                 // A tap is already waiting: send the week now. Otherwise settle now only when asked for already.
                 if (takeWaiters.has(run.id)) sendResult(run.id, takeWaiters.get(run.id));
-                else if (run.settleOnDone) settle(finished);
+                else if (run.settle) settle(finished, run.settle.stage);
             }
             pump();
         }, error => {
@@ -228,10 +260,7 @@ export const startWeekAheadWorker = (
                     // A run still stopping puts the list back when it ends, so it is adopted after that (pump).
                     pendingNpcs = message.npcs;
                 }
-                pending = {
-                    id: message.id, input: message.kind === 'speculate' ? message.player : 'CONTINUE', stage: message.stage,
-                    settle: message.kind === 'continue' && message.settle === true,
-                };
+                pending = { id: message.id, input: message.kind === 'speculate' ? message.player : 'CONTINUE', settle: null };
                 // Older prepared weeks will not be taken: their staging (if any) just finishes and is forgotten.
                 for (const old of [...stagings.keys()]) if (old !== message.id) stagings.delete(old);
                 pump();
@@ -244,9 +273,9 @@ export const startWeekAheadWorker = (
                 break;
             }
             case 'settle': {
-                if (finished?.id === message.id) settle(finished);
-                else if (running?.id === message.id) running.settleOnDone = true;
-                else if (pending?.id === message.id) pending.settle = true;
+                if (finished?.id === message.id) settle(finished, message.stage);
+                else if (running?.id === message.id) running.settle = { stage: message.stage };
+                else if (pending?.id === message.id) pending.settle = { stage: message.stage };
                 break;
             }
             case 'portraits': {

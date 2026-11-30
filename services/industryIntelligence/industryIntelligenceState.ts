@@ -377,6 +377,10 @@ export const compactIndustryIntelligenceState = (
         Math.max(0, state.lastProcessedAbsoluteWeek + 1),
         ),
     );
+    /* Phase 3b (26 Nov 2026): a week's shadow comparisons (an idea against what the company then did) are only a record of
+       that week: nothing reads an earlier one, and a proposal is compared in the week it is made. Kept at rest they were
+       36 rows for each of some 55 companies (0.74 MB of a 40-year career), normalized several times a week. */
+    compacted.shadowComparisons = [];
 
     // Newly generated content intentionally omits optional links until a later
     // lifecycle step supplies them. Keep that exact object shape during the

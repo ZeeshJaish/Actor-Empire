@@ -11825,6 +11825,13 @@ export interface WorldStreamingViewingCountryTitleState {
     revenue: WorldStreamingViewingRevenue;
 }
 
+/** A title's week in one country as the career keeps it once the week is over (26 Nov 2026,
+ *  services/worldEconomy/viewingRowsAtRest.ts): what a later week, a screen or a save reads of it. While its own week
+ *  runs a row holds everything (WorldStreamingViewingCountryTitleState). */
+export type WorldStreamingViewingCountryTitleRow =
+    Pick<WorldStreamingViewingCountryTitleState, 'projectId' | 'viewingAccounts' | 'estimatedViewers' | 'completionRate'>
+    & Partial<WorldStreamingViewingCountryTitleState>;
+
 export interface WorldStreamingViewingTitleState {
     projectId: string;
     title: string;
@@ -11846,6 +11853,7 @@ export interface WorldStreamingViewingTitleState {
     discoveryMix: WorldStreamingViewingDiscoveryMix;
     revenue: WorldStreamingViewingRevenue;
     topCountryId: string | null;
+    /** The title's rows by country, the same objects as the countries' rows; none once the week is over. */
     countryPerformance: WorldStreamingViewingCountryTitleState[];
 }
 
@@ -11887,7 +11895,8 @@ export interface WorldStreamingViewingCountryState {
     unmetDemandAccounts: number;
     accessMix: WorldStreamingViewingAccessMix;
     revenue: WorldStreamingViewingRevenue;
-    titlePerformance: WorldStreamingViewingCountryTitleState[];
+    /** Whole rows while the week runs; the kept fields after it (WorldStreamingViewingCountryTitleRow). */
+    titlePerformance: WorldStreamingViewingCountryTitleRow[];
     platformPerformance?: Record<string, WorldStreamingViewingCountryPlatformSummary>;
 }
 
@@ -12179,7 +12188,11 @@ export interface WorldState {
     platforms?: Record<PlatformId, PlatformState>;
     studios?: Record<StudioId, NPCStudioState>;
     talentBookings?: IndustryTalentBooking[];
+    /** 26 Nov 2026 (Phase 3b): the people of the finished films whose bookings are no longer kept (npcRetention.ts) */
+    pastBookedTalentIds?: string[];
     industryProductions?: Record<string, IndustryProductionCommitment>;
+    /** 26 Nov 2026 (Phase 3b): the rival studios' films that came out two years ago or more (pastFilms.ts) */
+    pastFilms?: { films: string[]; notes: string[] };
     platformAiPlayerCommissionOffers?: Record<string, PlatformAiPlayerCommissionOffer>;
     platformAiCatalogueDistressDeals?: PlatformAiCatalogueDistressDeal[];
     streamingRightsContracts?: StreamingRightsContractRegistry;

@@ -4,6 +4,11 @@ export class IndexedDbOperationError extends Error {
     readonly code: IndexedDbOperationErrorCode;
     readonly operation: string;
     readonly cause?: unknown;
+    /** 24 Nov 2026: the device's own error (for example "UnknownError: Connection to Indexed Database server lost"),
+     *  sent with the report (recordNonFatal's device_error key). Our sentence alone did not say why iOS refused. */
+    readonly deviceError?: string;
+    /** 24 Nov 2026: how many times the save storage was asked to open before this error (storage.ts openDB) */
+    attempts?: number;
     /** Phase 1 (2026-11-17): a timeout after which the device reported neither the abort nor the commit, so the
      *  write may still land. Callers re-read what they wrote before retrying. */
     outcomeUnknown?: boolean;
@@ -21,8 +26,17 @@ export class IndexedDbOperationError extends Error {
         this.code = code;
         this.operation = operation;
         this.cause = cause;
+        const device = describeDeviceError(cause);
+        if (device) this.deviceError = device;
     }
 }
+
+const describeDeviceError = (cause: unknown): string | undefined => {
+    if (!cause || typeof cause !== 'object') return undefined;
+    const { name, message } = cause as { name?: unknown; message?: unknown };
+    const text = [typeof name === 'string' ? name : '', typeof message === 'string' ? message : ''].filter(Boolean).join(': ');
+    return text ? text.slice(0, 200) : undefined;
+};
 
 interface ClosableDatabase {
     close(): void;

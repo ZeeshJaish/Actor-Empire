@@ -1,10 +1,13 @@
 import type {Player} from '../types';
-import type {SaveGenerationStore, SaveGenerationKeys, StoredSaveGeneration, WriteVerifiedGenerationInput, StageVerifiedGenerationInput, StagedSaveGeneration, PromoteStagedGenerationInput} from './saveGenerations';
+import type {SaveGenerationStore, SaveGenerationKeys, StoredSaveGeneration, WriteVerifiedGenerationInput, StageVerifiedGenerationInput, StagedSaveGeneration, PromoteStagedGenerationInput, PreChangeRequest} from './saveGenerations';
+import {getPreChangeKeys, isPreChangeMeta, preChangeMetaOf} from './saveGenerations';
 import {verifySaveIntegrity, type SaveIntegrityManifest} from './saveIntegrity';
 import {waitForIndexedDbTransaction,watchIndexedDbTransaction} from './indexedDbResilience';
 import {learnSaveWrite,saveSizeUnits,saveWriteLimitMs} from './saveWriteLimits';
 import {packSavePlayer, materializeSaveRecord, createImmutableSaveRecordReadBatch, SavePayloadCorruptionError} from './savePayloadBlocks';
 import {packPlayerCinemaCellsForStorage} from './boxOffice/boxOfficeCellStorage';
+import {packSaveFaceTable} from './saveFaceTable';
+import {getSaveWriterConfig} from './saveWriterConfig';
 
 /* Lag round (2026-11-09): A/B save copies.
 
@@ -75,8 +78,27 @@ const readSnapshot=(store:IDBObjectStore,keys:readonly string[],done:(values:any
 };
 /* 19 Nov 2026 (debt plan v2): every player this layer stores packs the cinema's audience cells that hold nothing
    but awareness (boxOffice/boxOfficeCellStorage.ts); materializeSaveRecord rebuilds them before any copy is read or checked. */
-const stored=(player:unknown):unknown=>packPlayerCinemaCellsForStorage(player);
+/* Week-speed Phase 2b (2026-11-19): with its writer switch on, the face table keeps each face picture once
+   (services/saveFaceTable.ts). It is packed last because materializeSaveRecord resolves it first. */
+const stored=(player:unknown):unknown=>{
+    const cells=packPlayerCinemaCellsForStorage(player);
+    return getSaveWriterConfig().faceTable&&cells&&typeof cells==='object'?packSaveFaceTable(cells as object):cells;
+};
 const generation=(player:unknown,manifest:unknown,needsRecoveryCheckpoint=false):unknown=>({kind:'ACTOR_EMPIRE_SAVE_GENERATION',formatVersion:1,player:stored(player),manifest,needsRecoveryCheckpoint});
+/** The physical keys of one slot: CURRENT is the player and its manifest, PREVIOUS a generation record. */
+const slotKeys=(keys:SaveGenerationKeys,slot:SlotName):string[]=>slot==='CURRENT'?[keys.current,keys.integrity]:[keys.previous];
+/* Week-speed Phase 2b (2026-11-22), the pre-change copy (saveGenerations.ts getPreChangeKeys): the slot's first format 2
+   write keeps the live copy as it is stored (raw, just read in this same transaction) under its own key as a generation
+   record, with its meta. The live copy is format 1, which holds no 2b encoding, so the kept copy reads back exactly as
+   the live copy did. A value that is not a whole generation is not kept (the next first-format-2 attempt tries again). */
+const putPreChangeCopy=(store:IDBObjectStore,preKeys:{copy:string;meta:string},request:PreChangeRequest,slot:SlotName,raw:unknown[])=>{
+    const record=slot==='CURRENT'
+        ?{kind:'ACTOR_EMPIRE_SAVE_GENERATION',formatVersion:1,player:raw[0],manifest:raw[1],needsRecoveryCheckpoint:false}
+        :raw[0];
+    if(!isGenerationRecord(record)||!digestOf(record.manifest))return;
+    store.put(record,preKeys.copy);
+    store.put(preChangeMetaOf(record.player,record.manifest,request),preKeys.meta);
+};
 const valid=(player:unknown,manifest:unknown):boolean=>{
     if(!player||typeof player!=='object'||typeof (player as Player).id!=='string'||typeof (player as Player).name!=='string'||!manifest)return false;
     try{return verifySaveIntegrity(player as Player,manifest as SaveIntegrityManifest).ok;}catch{return false;}
@@ -239,19 +261,40 @@ export const createIndexedDbSaveGenerationStore=(openDB:()=>Promise<IDBDatabase>
        write sees nothing new. Tapping then makes it live with promoteStagedGeneration, which only rewrites the
        small head, and only if nothing was written since (same token, same staged digest). Until then the older
        slot holds this prepared week instead of the week before; a later save simply writes over it. */
-    const stageVerifiedGeneration=async({keys,generation:next,expectedCandidateDigest,live}:StageVerifiedGenerationInput):Promise<StagedSaveGeneration>=>{
+    const stageVerifiedGeneration=async({keys,generation:next,expectedCandidateDigest,live,keepPreChange}:StageVerifiedGenerationInput):Promise<StagedSaveGeneration>=>{
         const headKey=keys.current+HEAD_SUFFIX;let staged:StagedSaveGeneration|null=null;
         /* Phase 1 (2026-11-17), plan item 3: staging writes a whole generation, so it gets the slot's learned limit
            (in the Week Ahead worker, the record the main thread handed over), counted from the hand-over. */
         const units=saveSizeUnits(next.player),limit=saveWriteLimitMs(keys.current,units);let handOverAt=0;
         await mutate('stage verified save generation',store=>{
-            readSnapshot(store,[headKey,keys.integrity],rawHead=>{
+            const preKeys=keepPreChange?getPreChangeKeys(keys.current):null;
+            readSnapshot(store,[headKey,keys.integrity,...(preKeys?[preKeys.meta]:[])],rawHead=>{
                 const head=isHead(rawHead[0])?rawHead[0] as SaveHead:null;
                 const liveSlot:SlotName=head?.newest==='PREVIOUS'?'PREVIOUS':'CURRENT';
                 const otherSlot:SlotName=liveSlot==='CURRENT'?'PREVIOUS':'CURRENT';
                 const liveDigest=liveSlot==='CURRENT'?digestOf(rawHead[1]):head?.digests?.PREVIOUS;
                 // Only on top of the live copy the caller's session verified, with nothing written since.
                 if(!liveDigest||liveDigest!==live.digest||(head?.token??null)!==live.token){store.transaction.abort();return;}
+                /* Phase 2b (2026-11-22): a staged week can be the slot's first format 2 write: the live copy (verified by
+                   the caller's session, checked just above) is kept first, once. */
+                if(preKeys&&keepPreChange&&!isPreChangeMeta(rawHead[2])){
+                    readSnapshot(store,slotKeys(keys,liveSlot),raw=>{
+                        putPreChangeCopy(store,preKeys,keepPreChange,liveSlot,raw);
+                        stageInto(store,head,liveSlot,otherSlot,liveDigest);
+                    });
+                    return;
+                }
+                stageInto(store,head,liveSlot,otherSlot,liveDigest);
+            });
+        },limit,()=>{handOverAt=Date.now();}).catch(error=>{
+            if(String((error as {code?:unknown})?.code)==='TIMEOUT')learnSaveWrite(keys.current,{timedOut:true,limitMs:limit,units});
+            throw error;
+        });
+        if(!staged)throw Error('Staged generation was not written');
+        learnSaveWrite(keys.current,{ms:Date.now()-handOverAt,units,limitMs:limit});
+        return staged;
+        /** Writes the prepared week into the older slot, reads it back and checks it, and notes it in the head. */
+        function stageInto(store:IDBObjectStore,head:SaveHead|null,liveSlot:SlotName,otherSlot:SlotName,liveDigest:string){
                 if(otherSlot==='CURRENT'){store.put(stored(next.player),keys.current);store.put(next.manifest,keys.integrity);}
                 else store.put(generation(next.player,next.manifest,next.needsRecoveryCheckpoint===true),keys.previous);
                 readSnapshot(store,otherSlot==='CURRENT'?[keys.current,keys.integrity]:[keys.previous],raw=>{
@@ -269,14 +312,7 @@ export const createIndexedDbSaveGenerationStore=(openDB:()=>Promise<IDBDatabase>
                         };
                     });
                 });
-            });
-        },limit,()=>{handOverAt=Date.now();}).catch(error=>{
-            if(String((error as {code?:unknown})?.code)==='TIMEOUT')learnSaveWrite(keys.current,{timedOut:true,limitMs:limit,units});
-            throw error;
-        });
-        if(!staged)throw Error('Staged generation was not written');
-        learnSaveWrite(keys.current,{ms:Date.now()-handOverAt,units,limitMs:limit});
-        return staged;
+        }
     };
     /** Makes a staged generation live by rewriting only the head, if nothing was written since it was staged. */
     const promoteStagedGeneration=async({keys,staged}:PromoteStagedGenerationInput):Promise<{digest:string;token:string}>=>{
@@ -305,7 +341,7 @@ export const createIndexedDbSaveGenerationStore=(openDB:()=>Promise<IDBDatabase>
        Phase 1 of the week-speed plan (2026-11-17), item 3: kept per slot and scaled by the save's size
        (services/saveWriteLimits.ts), counted from when IndexedDB starts the write, and a timeout whose outcome the
        device never reported is checked against the head before the caller is told it failed. */
-    const writeVerifiedGeneration=async({keys,generation:next,retainPrevious,expectedCandidateDigest,requireLive,alsoPut}:WriteVerifiedGenerationInput)=>{
+    const writeVerifiedGeneration=async({keys,generation:next,retainPrevious,expectedCandidateDigest,requireLive,alsoPut,keepPreChange}:WriteVerifiedGenerationInput)=>{
         const headKey=keys.current+HEAD_SUFFIX;let committed:{digest:string;token:string|null}|null=null;let refused=false;
         const units=saveSizeUnits(next.player),limit=saveWriteLimitMs(keys.current,units);let handOverAt=0;
         try{await mutate('write and verify atomic save generation',store=>{
@@ -341,29 +377,47 @@ export const createIndexedDbSaveGenerationStore=(openDB:()=>Promise<IDBDatabase>
                     });
                 });
             };
-            readSnapshot(store,[headKey,keys.integrity],rawHead=>{
+            const preKeys=keepPreChange?getPreChangeKeys(keys.current):null;
+            readSnapshot(store,[headKey,keys.integrity,...(preKeys?[preKeys.meta]:[])],rawHead=>{
                 const head=isHead(rawHead[0])?rawHead[0] as SaveHead:null;
                 const liveSlot:SlotName=head?.newest==='PREVIOUS'?'PREVIOUS':'CURRENT';
                 const otherSlot:SlotName=liveSlot==='CURRENT'?'PREVIOUS':'CURRENT';
+                /* Phase 2b (2026-11-22): the slot's first format 2 save keeps its live copy first, once (no meta yet). */
+                const needPreChange=Boolean(preKeys)&&!isPreChangeMeta(rawHead[2]);
                 if(requireLive){
                     // Phase 1 (2026-11-17): Week Ahead's tap-time write lands only on the live copy captured at the tap.
                     const liveNow=liveSlot==='CURRENT'?digestOf(rawHead[1]):head?.digests?.PREVIOUS;
                     if(!liveNow||liveNow!==requireLive.digest||(head?.token??null)!==requireLive.token){refused=true;store.transaction.abort();return;}
                 }
+                // An oversized legacy save replaces its only copy and keeps no pre-change copy (it has no backup to keep).
                 if(!retainPrevious){writeSlot(liveSlot,head,null);return;}
                 const liveDigest=liveSlot==='CURRENT'?digestOf(rawHead[1]):head?.digests?.PREVIOUS;
                 const known=verifiedLive.get(keys.current);
                 if(known&&liveDigest&&known.digest===liveDigest&&known.token===(head?.token??null)){
+                    // The live copy is the one this session verified: it can be kept as it is.
+                    if(needPreChange&&preKeys&&keepPreChange){
+                        readSnapshot(store,slotKeys(keys,liveSlot),raw=>{
+                            putPreChangeCopy(store,preKeys,keepPreChange,liveSlot,raw);
+                            writeSlot(otherSlot,head,{slot:liveSlot,digest:liveDigest});
+                        });
+                        return;
+                    }
                     writeSlot(otherSlot,head,{slot:liveSlot,digest:liveDigest});return;
                 }
                 // Not proven by this session: read the live copy and check it, as the old path did.
-                readSnapshot(store,liveSlot==='CURRENT'?[keys.current,keys.integrity]:[keys.previous],raw=>{
+                readSnapshot(store,slotKeys(keys,liveSlot),raw=>{
                     prepareInTransaction(store,async()=>{
                         let good=false,digest:string|undefined;
                         if(liveSlot==='CURRENT'){const old=await materializeOrInvalid(raw[0]);good=valid(old,raw[1]);digest=digestOf(raw[1]);}
                         else{const old=await materializeOrInvalid(raw[0]) as any;good=isGenerationRecord(old)&&valid(old.player,old.manifest);digest=digestOf(old?.manifest);}
                         // A live copy that fails never pushes out the good backup: the new save replaces it instead.
-                        return ()=>good&&digest?writeSlot(otherSlot,head,{slot:liveSlot,digest}):writeSlot(liveSlot,head,null);
+                        // Phase 2b (2026-11-22): only a live copy that passed is kept as the pre-change copy (the raw value just read).
+                        return ()=>{
+                            if(good&&digest){
+                                if(needPreChange&&preKeys&&keepPreChange)putPreChangeCopy(store,preKeys,keepPreChange,liveSlot,raw);
+                                writeSlot(otherSlot,head,{slot:liveSlot,digest});
+                            }else writeSlot(liveSlot,head,null);
+                        };
                     });
                 });
             });

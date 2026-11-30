@@ -30,7 +30,9 @@ export class WeekAheadCancelled extends Error {
 }
 
 export interface WeekAheadPortraitRequest { cacheKey: string; gender: Gender; nameSeed: string }
-export type WeekAheadNpcChange = [number, unknown, boolean];
+/** [index, npc, inPlace]: the entry is replaced by npc (false) or changed in place to npc (true); or (Phase 5, 5-2a)
+ *  [index, fields, 'FIELDS']: changed in place, and only these top-level fields changed (the same keys in the same order). */
+export type WeekAheadNpcChange = [number, unknown, boolean | 'FIELDS'];
 
 /* NPC_DATABASE is module data the week changes two ways: some entries are replaced (music payouts) and every
    entry's net worth moves in place (the Forbes list, processWorldTurn). Other lists made at load point at the
@@ -64,16 +66,67 @@ export const npcChangesSince = (snapshot: NpcDatabaseSnapshot): WeekAheadNpcChan
     }
     return changes;
 };
+/* Phase 5, 5-2a (28 Nov 2026): every NPC's net worth moves every week, so every NPC used to go back to the main thread
+   whole (~4 MB a week in every career, `npcChanges`; performance/2026-11-28-phase5/PLAN.md). An NPC changed in place
+   whose keys are the same, in the same order, now goes as the top-level fields that changed: the main thread's entry
+   holds the other fields already, the same as the worker's copy of it before the week (peopleForWorker only marks an
+   undrawn face, and a marked face that the week drew is a changed field). The compare is exact (same values, -0 and
+   NaN, key order, holes), not JSON; an entry whose keys changed, a replaced entry and a new one still go whole. */
+const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+    if (!value || typeof value !== 'object') return false;
+    const prototype = Object.getPrototypeOf(value);
+    return prototype === Object.prototype || prototype === null;
+};
+const sameKeyOrder = (left: string[], right: string[]): boolean => {
+    if (left.length !== right.length) return false;
+    for (let index = 0; index < left.length; index++) if (left[index] !== right[index]) return false;
+    return true;
+};
+/** Exactly the same plain data (what structuredClone would make the same), key order included. */
+export const sameValueDeep = (left: unknown, right: unknown): boolean => {
+    if (Object.is(left, right)) return true;
+    if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+    if (Array.isArray(left) || Array.isArray(right)) {
+        if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+        for (let index = 0; index < left.length; index++) {
+            if ((index in left) !== (index in right)) return false;
+            if (!sameValueDeep(left[index], right[index])) return false;
+        }
+        return true;
+    }
+    if (!isPlainObject(left) || !isPlainObject(right)) return false;
+    const leftKeys = Object.keys(left);
+    if (!sameKeyOrder(leftKeys, Object.keys(right))) return false;
+    for (const key of leftKeys) if (!sameValueDeep(left[key], right[key])) return false;
+    return true;
+};
+/** The worker's side, after the week's portraits are drawn: in-place changes as their changed fields where that is exact. */
+export const npcFieldChanges = (changes: readonly WeekAheadNpcChange[], snapshot: NpcDatabaseSnapshot): WeekAheadNpcChange[] => changes.map(change => {
+    const [index, npc, inPlace] = change;
+    if (inPlace !== true || !isPlainObject(npc)) return change;
+    const before = snapshot.contents[index];
+    if (!isPlainObject(before)) return change;
+    const keys = Object.keys(npc);
+    if (!sameKeyOrder(keys, Object.keys(before))) return change;
+    const fields: Record<string, unknown> = {};
+    for (const key of keys) if (!sameValueDeep(npc[key], before[key])) fields[key] = npc[key];
+    return [index, fields, 'FIELDS'];
+});
 /** The main thread's side: the NPCs the used week changed, each the way the week changed it. */
-export const applyNpcChanges = (changes: readonly WeekAheadNpcChange[], length: number): void => {
-    const list = NPC_DATABASE as unknown[];
+export const applyNpcChangesTo = (list: unknown[], changes: readonly WeekAheadNpcChange[], length: number): void => {
     for (const [index, npc, inPlace] of changes) {
         const current = list[index] as Record<string, unknown> | undefined;
+        if (inPlace === 'FIELDS') {
+            // made only for an entry this list holds (the tap checks that no entry was replaced since); its other fields stay
+            if (current && typeof current === 'object' && npc && typeof npc === 'object') for (const key of Object.keys(npc)) current[key] = (npc as Record<string, unknown>)[key];
+            continue;
+        }
         if (inPlace && current && typeof current === 'object' && npc && typeof npc === 'object') replaceContents(current, npc as Record<string, unknown>);
         else list[index] = npc;
     }
     if (list.length > length) list.length = length;
 };
+export const applyNpcChanges = (changes: readonly WeekAheadNpcChange[], length: number): void => applyNpcChangesTo(NPC_DATABASE as unknown[], changes, length);
 export interface WeekAheadNonFatal { name: string; message: string; label: string; context: Record<string, unknown> }
 
 export interface WeekAheadResult {
@@ -224,7 +277,8 @@ export const runWeekAhead = async (input: Player, env: WeekAheadEnvironment): Pr
                 shouldTriggerBabyQa: sync.shouldTriggerBabyQa,
                 babyNamingDue: sync.babyNamingDue,
                 medicalPromptToShow: sync.medicalPromptToShow,
-                npcChanges,
+                // Phase 5, 5-2a: after the portraits are in, so a face the week drew is a changed field
+                npcChanges: npcFieldChanges(npcChanges, npcBefore),
                 npcLength: NPC_DATABASE.length,
                 nonFatals,
                 gameEvents,

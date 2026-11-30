@@ -15,6 +15,8 @@ import { executeStudioAiSlateWeek } from './studioAiSlateExecution';
 import { isStudioIntelligenceDue } from './studioAiDueGate';
 import { handoffStudioAiGreenlights } from './studioAiProductionHandoff';
 import { executeStudioAiProductionWeek } from './studioAiProductionExecution';
+import { closedStudioConceptsAreUnread, isClosedStudioReadyToRest, restClosedStudio } from '../finishedAtRest';
+import { shelvePastFilms } from '../pastFilms';
 
 export interface StudioAiWeekResult {
     world: WorldState;
@@ -86,7 +88,11 @@ export const processStudioAiWeek = (
         const priorStatus = prior.ai?.status || 'ACTIVE';
         let controlled = reconcileStudioAiController(prior, player, absoluteWeek);
         const proposalIdsBefore = new Set(controlled.ai?.intelligence?.proposals.map(item => item.id) || []);
-        if (isStudioIntelligenceDue(controlled.ai?.intelligence, absoluteWeek)) {
+        const terminalStudio = TERMINAL_STUDIO_STATUSES.has(String(controlled.ai?.status || ''));
+        /* Phase 3b (26 Nov 2026): the planning step hands a dormant, merged or closed studio back unchanged
+           (industryIntelligenceCoordinator.ts, the same three statuses), after its whole context was built: such a studio
+           is due every week for ever. It is skipped for those, with the same result. */
+        if (!terminalStudio && isStudioIntelligenceDue(controlled.ai?.intelligence, absoluteWeek)) {
             try {
                 const context = adaptStudioIntelligenceContext({ ...player, world: nextWorld }, controlled, absoluteWeek);
                 /* 18 Nov 2026 (rival learning): ideas are also ranked by how that kind of title has paid the studio */
@@ -110,7 +116,6 @@ export const processStudioAiWeek = (
            normalize the studio and hand it back unchanged (studioAiSlateExecution.ts and studioAiProductionHandoff.ts
            return early on a terminal status), and normalizing keeps a valid terminal status as it is. So they are
            skipped for those studios, with the same result. */
-        const terminalStudio = TERMINAL_STUDIO_STATUSES.has(String(controlled.ai?.status || ''));
         const slateExecution = terminalStudio
             ? { studio: controlled, admittedCount: 0, reviewedCount: 0, rejectedCount: 0 }
             : executeStudioAiSlateWeek({ player, world: nextWorld, studio: controlled, absoluteWeek });
@@ -134,6 +139,10 @@ export const processStudioAiWeek = (
                 observation: observeStudioAuthoritativeDecision(controlled, processed, proposal),
             }).state, processed.ai.intelligence);
             processed = { ...processed, ai: { ...processed.ai, intelligence: comparedState } };
+        }
+        /* Phase 3b (26 Nov 2026): a company that wound down two years ago gives up its planning memory (finishedAtRest.ts) */
+        if (terminalStudio && isClosedStudioReadyToRest(processed, absoluteWeek) && closedStudioConceptsAreUnread(processed, nextWorld, absoluteWeek)) {
+            processed = restClosedStudio(processed);
         }
         nextWorld.studios![studioId] = processed;
         if (slateExecution.admittedCount > 0) logs.push(`${processed.name} committed ${slateExecution.admittedCount} project${slateExecution.admittedCount === 1 ? '' : 's'} to development.`);
@@ -175,11 +184,18 @@ export const processStudioAiWeek = (
         logs.push(`${processed.name}'s finances changed materially this week.`);
     }
 
+    /* Phase 3b (26 Nov 2026): four times a game year, the rivals' films that came out two years ago become past films
+       (pastFilms.ts); if that fails they stay production records, and the week goes on */
+    function shelvePast(world: WorldState): WorldState {
+        try { return shelvePastFilms(player, world, absoluteWeek); }
+        catch (error) { skipped.push({ companyId: 'industry_productions', step: 'past_films', error: errorText(error) }); return world; }
+    }
+
     /* the same rule for the rivals' productions: if this step throws, they stay where they were for a week */
     try {
         const productionExecution = executeStudioAiProductionWeek({ player: { ...player, world: nextWorld }, world: nextWorld, absoluteWeek });
         logs.push(...productionExecution.logs);
-        return { world: productionExecution.world, news, socialPosts, logs, ...(skipped.length ? { skipped } : {}) };
+        return { world: shelvePast(productionExecution.world), news, socialPosts, logs, ...(skipped.length ? { skipped } : {}) };
     } catch (error) {
         skipped.push({ companyId: 'industry_productions', step: 'production_week', error: errorText(error) });
         return { world: nextWorld, news, socialPosts, logs, skipped };

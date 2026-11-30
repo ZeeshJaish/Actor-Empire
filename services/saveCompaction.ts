@@ -8,6 +8,11 @@ import {
   externalizeCustomPostersInPlayer,
 } from './customPosterMedia';
 import { compactOwnedStreamingPlatformForPersistence } from './ownedStreamingPlatform';
+import { rollUpRoyaltyReceipts } from './worldEconomy/royaltyReceiptRollup';
+import { trimViewingRowsAtRest } from './worldEconomy/viewingRowsAtRest';
+import { shelveHighlights } from './highlightPages';
+import { readPastFilms } from './pastFilms';
+import { dropRestedBookings, isProductionReadyToRest, mentionedIds, mergeTalentIds, readCinemaRuns, restEcosystemMemories, restProduction, type CinemaRuns } from './finishedAtRest';
 import {
   filterPlatformAiRightsContractsByRenewalState,
   normalizePlatformAiAudienceSettlements,
@@ -283,6 +288,7 @@ const getReferencedWorldProjectIds = (player: any, absoluteWeek: number): Set<st
     .filter(deal => deal.status === 'PENDING_PAYMENT')
     .forEach(deal => add(deal.sourceProjectId));
   Object.values(player.world?.industryProductions || {}).forEach((production: any) => add(production?.canonicalProjectId));
+  readPastFilms(player.world?.pastFilms).forEach(film => add(film.projectId));
   (player.world?.awardHistory || []).forEach((season: any) => {
     (season?.winners || []).forEach((winner: any) => add(winner?.projectId));
   });
@@ -516,41 +522,18 @@ const compactPlatformAiRightsContracts = (
   });
 };
 
-/* Perf plan Phase 3 (2026-11-09): a studio film released more than two years ago keeps every field that a
-   screen, a total or the weekly simulation reads (titles, studio, status, money, result, talent and its
-   contracts), but not three records that only matter while it is being made: the content fingerprint
-   snapshot, the processed-step keys and the production problems (an empty list, as a new row has). In a
-   late career that is about 6 MB of the save. Films still in cinemas and any production the player's own
-   records mention (their platform, deals, Originals, projects) stay whole. */
-const SLIM_RELEASED_PRODUCTION_AFTER_WEEKS = 104;
+/* Perf plan Phase 3 (2026-11-09), and week-speed Phase 3b (26 Nov 2026): a rival film that is out, settled and finished
+   keeps every field that a screen, a total or the weekly simulation reads and gives up the records that only its making
+   and its cinema run read (finishedAtRest.ts has the rule; until 3b it waited two years and gave up three of them). Films
+   still in cinemas and any production the player's own records mention (their platform, deals, Originals, projects) stay
+   whole. */
 type ProductionSlimming = {
   absoluteWeek: number;
-  openCinemaTitleIds: ReadonlySet<string>;
-  playerReferences: () => ReadonlySet<string>;
-};
-const collectStrings = (value: unknown, into: Set<string>, seen: Set<object>): void => {
-  if (typeof value === 'string') { if (value) into.add(value); return; }
-  if (!value || typeof value !== 'object' || seen.has(value as object)) return;
-  seen.add(value as object);
-  if (Array.isArray(value)) { for (const item of value) collectStrings(item, into, seen); return; }
-  for (const item of Object.values(value as Record<string, unknown>)) collectStrings(item, into, seen);
-};
-const slimmableReleasedProduction = (production: any, slimming: ProductionSlimming): boolean => {
-  if (production?.status !== 'RELEASED') return false;
-  const execution = production.studioAiExecution;
-  if (!execution || typeof execution !== 'object') return false;
-  const fat = execution.fingerprintSnapshot !== undefined
-    || (Array.isArray(execution.processedKeys) && execution.processedKeys.length > 0)
-    || (Array.isArray(execution.problems) && execution.problems.length > 0);
-  if (!fat) return false;
-  const lastActive = Math.max(Number(production.updatedAtAbsoluteWeek) || 0, Number(production.createdAtAbsoluteWeek) || 0);
-  if (slimming.absoluteWeek - lastActive <= SLIM_RELEASED_PRODUCTION_AFTER_WEEKS) return false;
-  const id = stableHistoryId(production.id), projectId = stableHistoryId(production.canonicalProjectId);
-  return !slimming.openCinemaTitleIds.has(id) && !slimming.openCinemaTitleIds.has(projectId);
-};
-const slimReleasedProduction = (production: any): any => {
-  const { fingerprintSnapshot: _snapshot, ...execution } = production.studioAiExecution;
-  return { ...production, studioAiExecution: { ...execution, processedKeys: [], problems: [] } };
+  cinemaRuns: CinemaRuns;
+  /** which of these ids the player's own records (everything outside the shared world) mention */
+  playerMentions: (ids: ReadonlySet<string>) => ReadonlySet<string>;
+  /** filled here: the finished bookings of the films that came to rest */
+  restedBookingIds: Set<string>;
 };
 
 const compactIndustryProductions = (
@@ -580,12 +563,14 @@ const compactIndustryProductions = (
     terminalLimit: PLATFORM_AI_TERMINAL_PRODUCTION_MAX_ITEMS,
   });
   if (!slimming) return Object.fromEntries(kept.map((production: any) => [production.id, production]));
-  let references: ReadonlySet<string> | null = null;
+  const ready = new Set(kept.filter((production: any) => isProductionReadyToRest(production, slimming.absoluteWeek, slimming.cinemaRuns)));
+  const mentioned = ready.size
+    ? slimming.playerMentions(new Set([...ready].flatMap((production: any) => [stableHistoryId(production.id), stableHistoryId(production.canonicalProjectId)])))
+    : new Set<string>();
   return Object.fromEntries(kept.map((production: any) => {
-    if (!slimmableReleasedProduction(production, slimming)) return [production.id, production];
-    references = references || slimming.playerReferences();
-    const mentioned = references.has(stableHistoryId(production.id)) || references.has(stableHistoryId(production.canonicalProjectId));
-    return [production.id, mentioned ? production : slimReleasedProduction(production)];
+    if (!ready.has(production) || mentioned.has(stableHistoryId(production.id)) || mentioned.has(stableHistoryId(production.canonicalProjectId))) return [production.id, production];
+    (Array.isArray(production.talentBookingIds) ? production.talentBookingIds : []).forEach((bookingId: unknown) => slimming.restedBookingIds.add(stableHistoryId(bookingId)));
+    return [production.id, restProduction(production)];
   }));
 };
 
@@ -724,44 +709,7 @@ const compactStreamingCataloguePackages = (
   return Object.fromEntries([...protectedPackages, ...terminal].map(cataloguePackage => [cataloguePackage.id, cataloguePackage]));
 };
 
-/* #232 (plan §25.2): the week's royalty receipts were half of a company's save: one row per title × country × plan × source,
-   rebuilt every week. What reads them totals them by contract (calculateStreamingSignedRoyaltyAllocations), so a save keeps one
-   row per platform, contract, source and kind, in first-seen order. The week's close still works on the full rows. Only the
-   current week is here: nothing older is lost. Rolling up a rolled-up list changes nothing. */
-const rollUpRoyaltyReceipts = (viewing: any) => {
-  const rows = viewing?.royaltyReceipts;
-  if (!Array.isArray(rows) || !rows.length) return viewing;
-  const kept = new Map<string, any>();
-  /* Round 4 (2026-11-09): a late week has ~170,000 rows over a few hundred keys. A row whose four parts are all text
-     or null finds its group through maps of those parts, so the JSON key is built once per group, not per row; for
-     such parts, equal keys mean equal parts. Every group still lives in `kept` under its JSON key, in first-seen
-     order, so a row with any other part (keyed by JSON.stringify as before) meets the same groups. */
-  const byParts = new Map<string | null, Map<string | null, Map<string | null, Map<string | null, any>>>>();
-  const simple = (value: unknown): value is string | null => value === null || typeof value === 'string';
-  for (const row of rows) {
-    const platformId = row.platformId, contractId = row.contractId ?? null, sourceKind = row.sourceKind ?? null, kind = row.kind;
-    let kinds: Map<string | null, any> | undefined;
-    if (simple(platformId) && simple(contractId) && simple(sourceKind) && simple(kind)) {
-      let contracts = byParts.get(platformId);
-      if (!contracts) byParts.set(platformId, contracts = new Map());
-      let sources = contracts.get(contractId);
-      if (!sources) contracts.set(contractId, sources = new Map());
-      kinds = sources.get(sourceKind);
-      if (!kinds) sources.set(sourceKind, kinds = new Map());
-      const group = kinds.get(kind);
-      if (group) { group.grossReceipts += row.grossReceipts; continue; }
-    }
-    const key = JSON.stringify([platformId, contractId, sourceKind, kind]);
-    const had = kept.get(key);
-    if (had) had.grossReceipts += row.grossReceipts;
-    else kept.set(key, {
-      receiptId: key, platformId: row.platformId, countryId: 'ALL', projectId: row.projectId, contractId: row.contractId ?? null,
-      kind: row.kind, ...(row.sourceKind !== undefined ? { sourceKind: row.sourceKind } : {}), grossReceipts: row.grossReceipts,
-    });
-    kinds?.set(kind, kept.get(key));
-  }
-  return { ...viewing, royaltyReceipts: [...kept.values()] };
-};
+/* #232: the receipts' rollup lives in worldEconomy/royaltyReceiptRollup.ts (streaming bloat B1, 24 Nov 2026). */
 
 /* #233 (plan §25.2): each week's row in an AI platform's finance history carried every contract's royalty statement and
    accrual. Only this week's statements are read (collectStreamingStudioRoyaltyReceipts) and only the last row's accruals
@@ -790,7 +738,7 @@ const compactWorldEconomy = (world: any) => {
   const customers = customersBase && typeof customersBase === 'object'
     ? { ...customersBase, recentMovements: Array.isArray(customersBase.recentMovements) ? customersBase.recentMovements.slice(-624) : [] }
     : customersBase;
-  const viewing = rollUpRoyaltyReceipts(trimSnapshots(world.worldStreamingViewing, 52));
+  const viewing = trimViewingRowsAtRest(rollUpRoyaltyReceipts(trimSnapshots(world.worldStreamingViewing, 52)));
   const economyBase = trimSnapshots(world.worldStreamingPlatformEconomy, 52);
   const economy = economyBase && typeof economyBase === 'object'
     ? {
@@ -959,25 +907,27 @@ const compactWorld = (player: any) => {
         }];
       }))
     : world.platforms;
+  const restedBookingIds = new Set<string>();
   const industryProductions = compactIndustryProductions(
     world.industryProductions,
     platforms,
     retainedAwardProjectIds,
     {
       absoluteWeek,
-      openCinemaTitleIds: new Set(Object.entries(world.cinemaMarket?.titles || {})
-        .filter(([, title]: [string, any]) => !title?.closed)
-        .map(([titleId]) => titleId)),
+      cinemaRuns: readCinemaRuns(world),
       // everything the player owns outside the shared world: platform, deals, Originals, projects, flags
-      playerReferences: () => {
-        const strings = new Set<string>();
+      playerMentions: (ids: ReadonlySet<string>) => {
+        const into = new Set<string>();
         const seen = new Set<object>();
-        for (const [key, item] of Object.entries(player || {})) if (key !== 'world') collectStrings(item, strings, seen);
-        return strings;
+        for (const [key, item] of Object.entries(player || {})) if (key !== 'world') mentionedIds(item, ids, into, seen);
+        return into;
       },
+      restedBookingIds,
     },
   );
-  const talentBookings = compactTalentBookingHistory(world.talentBookings, platforms, industryProductions);
+  const restedBookings = dropRestedBookings(Array.isArray(world.talentBookings) ? world.talentBookings : [], restedBookingIds);
+  const talentBookings = compactTalentBookingHistory(restedBookings.kept, platforms, industryProductions);
+  const pastBookedTalentIds = mergeTalentIds(world.pastBookedTalentIds, restedBookings.talentIds);
   const streamingRightsContracts = compactStreamingRightsContracts({ ...player, world: { ...world, platforms } });
   const streamingRightsTransactions = compactStreamingRightsTransactions(
     world.streamingRightsTransactions,
@@ -994,10 +944,10 @@ const compactWorld = (player: any) => {
       .slice(0, STREAMING_ROYALTY_SETTLEMENT_MAX_ITEMS)
       .map(settlement => [settlement.id, settlement]),
   );
-  const streamingPlatformEcosystem = normalizeStreamingPlatformEcosystem(
+  const streamingPlatformEcosystem = restEcosystemMemories(normalizeStreamingPlatformEcosystem(
     world.streamingPlatformEcosystem,
     absoluteWeek,
-  );
+  ));
   const streamingRightsCalendar = normalizeStreamingRightsCalendarState(world.streamingRightsCalendar);
   const streamingRightsOffice = normalizeStreamingRightsOfficeState(world.streamingRightsOffice);
   const industryEvents = normalizeIndustryEventLedger(world.industryEvents);
@@ -1040,6 +990,7 @@ const compactWorld = (player: any) => {
     awardHistory,
     industryProductions,
     talentBookings,
+    ...(pastBookedTalentIds.length ? { pastBookedTalentIds } : {}),
     upcomingRivals: getCanonicalScheduledRivals({ ...world, industryProductions }, absoluteWeek, 12),
     musicIndustry: world.musicIndustry && typeof world.musicIndustry === 'object'
       ? {
@@ -1099,8 +1050,13 @@ export const compactPlayerForPersistence = (nextPlayer: Player): Player => {
   [...existingHighlights, ...recentTimeline.filter(entry => entry.impact === 'HIGH' || isLegacyWorthyText(entry.title))]
     .filter((entry: CompactTimelineEntry) => entry?.title)
     .forEach((entry: CompactTimelineEntry) => highlightById.set(entry.id, entry));
-  const legacyHighlights = Array.from(highlightById.values())
-    .sort((a, b) => b.absoluteWeek - a.absoluteWeek);
+  /* Phase 3b (26 Nov 2026): no new row can touch a highlight that is older than the timeline, so those are written up as
+     pages of text (highlightPages.ts: nothing is lost, readLegacyHighlights gives them back) */
+  const { live: legacyHighlights, pages: legacyHighlightPages } = shelveHighlights(
+    Array.from(highlightById.values()).sort((a, b) => b.absoluteWeek - a.absoluteWeek),
+    nextPlayer.flags?.legacyHighlightPages,
+    recentCutoff,
+  );
   const protectedRivalMoveIds = new Set<string>();
   Object.values(nextPlayer.world?.platforms || {}).forEach((platform: any) => {
     (Array.isArray(platform?.ai?.externalCommitments) ? platform.ai.externalCommitments : [])
@@ -1140,6 +1096,7 @@ export const compactPlayerForPersistence = (nextPlayer: Player): Player => {
       dynastyCareerArchives: compactDynastyCareerArchives(nextPlayer),
       recentTimeline,
       legacyHighlights,
+      ...(legacyHighlightPages.length ? { legacyHighlightPages } : {}),
       persistenceOptimizedAtWeek: currentAbsoluteWeek,
       persistenceCompaction: {
         week: currentAbsoluteWeek,

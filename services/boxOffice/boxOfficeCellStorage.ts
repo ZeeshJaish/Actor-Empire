@@ -1,4 +1,5 @@
 import type { CinemaAudienceCell } from './boxOfficeTypes';
+import { getSaveWriterConfig } from '../saveWriterConfig';
 
 /* 19 Nov 2026 (debt plan v2, Zeesh: "Pehle save fix"): how the cinema's audience cells are stored on disk.
 
@@ -180,8 +181,10 @@ export const packPlayerCinemaCells = <T>(player: T): T => {
     return { ...row, world: { ...(row.world as Row), cinemaMarket: packed } } as T;
 };
 
-/** The player as the store writes it: packed when CINEMA_CELL_PACKING_WRITES is on, otherwise the same object. */
-export const packPlayerCinemaCellsForStorage = <T>(player: T): T => (CINEMA_CELL_PACKING_WRITES ? packPlayerCinemaCells(player) : player);
+/** The player as the store writes it: packed when CINEMA_CELL_PACKING_WRITES is on, or (week-speed Phase 2b,
+ *  2026-11-19) when the session's cinemaCellPacking writer switch is (services/saveWriterConfig.ts: a switch that
+ *  gates writes only, off by default); otherwise the same object. */
+export const packPlayerCinemaCellsForStorage = <T>(player: T): T => (CINEMA_CELL_PACKING_WRITES || getSaveWriterConfig().cinemaCellPacking ? packPlayerCinemaCells(player) : player);
 
 /** The player the game uses, from a stored copy: the same object when its cells were stored whole. */
 export const expandPlayerCinemaCellsFromStorage = <T>(player: T): T => {

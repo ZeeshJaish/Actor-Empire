@@ -748,13 +748,32 @@ export const getGlobalActorPackDescription = (pack: (typeof GLOBAL_ACTOR_PACKS)[
     t(language, 'services.npc.globalActorPack.description', { count: pack.actorCount, country: pack.country })
 );
 
-export const createGlobalActorPackNPCs = (packId: string): NPCActor[] => {
+/* 29 Nov 2026: a pack's catalogue as rows (id, issued name, source), worked out once. The load and every screen update look
+   up what is missing by id and name and make only those profiles; before, they made all of every installed pack's
+   profiles (ver, 17 packs: ~1,040 with their faces, ~20 ms of each screen update) only to keep the missing ones. */
+type PackCatalogueRow = { id: string; name: string; celeb: RealCeleb };
+const packCatalogueRows = new Map<string, PackCatalogueRow[]>();
+const packRowsOf = (packId: string): PackCatalogueRow[] => {
+    const known = packCatalogueRows.get(packId);
+    if (known) return known;
     const pack = GLOBAL_ACTOR_PACKS.find(entry => entry.id === packId);
-    if (!pack) return [];
-    return GLOBAL_TALENT_EXPANSION
-        .filter(actor => actor.country === pack.country)
-        .map((actor, idx) => createNPCFromCeleb(actor, `mod_actor_${pack.id}_${idx}`));
+    const made = pack
+        ? GLOBAL_TALENT_EXPANSION
+            .filter(actor => actor.country === pack.country)
+            .map((celeb, idx) => ({ id: `mod_actor_${pack.id}_${idx}`, name: fictionalPersonName(celeb.name), celeb }))
+        : [];
+    packCatalogueRows.set(packId, made);
+    return made;
 };
+
+export const createGlobalActorPackNPCs = (packId: string): NPCActor[] => (
+    packRowsOf(packId).map(row => createNPCFromCeleb(row.celeb, row.id))
+);
+
+/** Only the profiles `isMissing(id, issued name)` asks for, in catalogue order (it is asked once per row, in that order). */
+export const createMissingGlobalActorPackNPCs = (packId: string, isMissing: (id: string, name: string) => boolean): NPCActor[] => (
+    packRowsOf(packId).filter(row => isMissing(row.id, row.name)).map(row => createNPCFromCeleb(row.celeb, row.id))
+);
 
 export const getEnabledGlobalActorPackIds = (player?: Pick<Player, 'flags'>): string[] => {
     const packIds = player?.flags?.enabledGlobalActorPacks;
@@ -772,7 +791,7 @@ export const recoverInheritedGlobalActorPackIds = (flags: Player['flags']): stri
     for (const pack of GLOBAL_ACTOR_PACKS) {
         const candidates = profiles.filter(npc => npc?.id?.startsWith(`mod_actor_${pack.id}_`));
         if (!candidates.length) continue;
-        const names = new Map(createGlobalActorPackNPCs(pack.id).map(npc => [npc.id, npc.name]));
+        const names = new Map(packRowsOf(pack.id).map(row => [row.id, row.name]));
         // Compare real names: a save may hold the real name or its stand-in, the catalogue now issues the stand-in.
         if (candidates.some(npc => canonicalPersonName(names.get(npc.id) || '') === canonicalPersonName(String(npc.name || '')))) recovered.add(pack.id);
     }

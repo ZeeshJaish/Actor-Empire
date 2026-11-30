@@ -1,14 +1,21 @@
 
 import { addBreadcrumb, markTraceAction, recordNonFatal, startPerformanceTrace, stopPerformanceTrace } from './firebaseService';
 import type { Player } from '../types';
-import { type SaveIntegrityManifest } from './saveIntegrity';
-import { waitForIndexedDbOpen, waitForIndexedDbTransaction } from './indexedDbResilience';
+import { type SaveIntegrityManifest, verifySaveIntegrity } from './saveIntegrity';
+import { IndexedDbOperationError, waitForIndexedDbOpen, waitForIndexedDbTransaction } from './indexedDbResilience';
 import { createIndexedDbSaveGenerationStore } from './indexedDbSaveGenerations';
+import { createDirectV6Writer, createV6RoutedStore, type V6Writer } from './saveV6/routedStore';
+import { v6StagedToken, writeIdOfV6LiveToken } from './saveV6/engine';
+import { getSaveWriterConfig } from './saveWriterConfig';
+import type { Player as SavedPlayer } from '../types';
 import {
   loadVerifiedGameData as loadVerifiedGeneration,
   recoverPreviousGameData as recoverPreviousGeneration,
   peekVerifiedPreviousGameData as peekPreviousGeneration,
   peekVerifiedPreviousCopy as peekPreviousCopy,
+  peekPreChangeMeta as peekPreChangeMetaFor,
+  peekVerifiedPreChangeCopy as peekPreChangeCopyFor,
+  recoverPreChangeGameData as recoverPreChangeFor,
   saveVerifiedGameData as saveVerifiedGeneration,
   stageVerifiedGameDataBatch as stageVerifiedGenerationBatch,
   promoteStagedGameDataBatch as promoteStagedGenerationBatch,
@@ -16,6 +23,7 @@ import {
   runInSaveQueue,
   stageVerifiedGameData as stageVerifiedGeneration,
   promoteStagedGameData as promoteStagedGeneration,
+  type SaveWriteCapture,
   type StagedSaveGeneration,
   type VerifiedGameLoad,
   type VerifiedSaveBatchEntry,
@@ -121,7 +129,7 @@ const getSaveStats = (data: any) => ({
 });
 
 // Open (or create) the database
-const openDB = (): Promise<IDBDatabase> => {
+const openDBOnce = (): Promise<IDBDatabase> => {
   const request = indexedDB.open(DB_NAME, DB_VERSION);
   request.onupgradeneeded = (event) => {
     const db = (event.target as IDBOpenDBRequest).result;
@@ -132,14 +140,56 @@ const openDB = (): Promise<IDBDatabase> => {
   return waitForIndexedDbOpen(request, { operation: 'open Actor Empire saves' });
 };
 
-const indexedDbGenerationStore = createIndexedDbSaveGenerationStore(openDB, STORE_NAME);
+/* 24 Nov 2026 (players on iPhone: "Save Could Not Open — The device storage operation failed. (open Actor Empire saves)",
+   and the same refusal throwing a played week away): iOS now and then refuses one open of the save storage. The game gave
+   up on that first refusal. A refused open is asked again twice, a moment apart, each time with a fresh request. Only a
+   refusal is retried: a blocked or timed-out open has already waited its full limit. Nothing is written by an open. */
+const OPEN_RETRY_DELAYS_MS = [250, 750] as const;
+
+const openDB = async (): Promise<IDBDatabase> => {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await openDBOnce();
+    } catch (error) {
+      const refused = error instanceof IndexedDbOperationError && error.code === 'FAILED';
+      if (!refused || attempt >= OPEN_RETRY_DELAYS_MS.length) {
+        if (error instanceof IndexedDbOperationError) error.attempts = attempt + 1;
+        throw error;
+      }
+      addBreadcrumb('save_storage_open_retry', { attempt: attempt + 1, device_error: (error as IndexedDbOperationError).deviceError || '' });
+      await new Promise(resolve => setTimeout(resolve, OPEN_RETRY_DELAYS_MS[attempt]));
+    }
+  }
+};
+
+/* Week-speed Phase 3a (2026-11-23): every save goes through the routed store (services/saveV6/routedStore.ts): a slot
+   on the new save (v6) is read and written as v6, any other slot by the A/B store below, unchanged. The v6 writer is
+   the engine itself in a worker (Week Ahead); the main thread's App installs the store worker's writer instead. */
+const abGenerationStore = createIndexedDbSaveGenerationStore(openDB, STORE_NAME);
+let v6Writer: V6Writer = createDirectV6Writer(openDB);
+/** App (main thread): the store worker's writer, before any save. */
+export const installV6Writer = (writer: V6Writer) => { v6Writer = writer; };
+/** Week Ahead's worker, before any save (25 Nov 2026): its careers are its own copies, and it works on none of them while
+ *  one is being written (weekAheadWorkerMain.ts), so its v6 saves are made piece by piece, as the store worker's are. */
+export const installOwnCopyV6Writer = () => { v6Writer = createDirectV6Writer(openDB, { ownCopy: true }); };
+const indexedDbGenerationStore = createV6RoutedStore(abGenerationStore, {
+  openDb: openDB,
+  writer: () => v6Writer,
+  onMigrationSkipped: (key, error) => recordNonFatal(error, 'v6_migration_skipped', { key }),
+  onLowerMarkerKept: key => addBreadcrumb('save_v6:lower_marker_kept', { key }),
+});
 
 export const saveVerifiedGameData = async (
   key: string,
   player: Player,
   manifest: SaveIntegrityManifest,
-  options: { retainPrevious?: boolean; needsRecoveryCheckpoint?: boolean; requireLive?: { digest: string; token: string | null } } = {},
+  options: { retainPrevious?: boolean; needsRecoveryCheckpoint?: boolean; requireLive?: { digest: string; token: string | null }; settle?: 'accepted' | 'durable'; capture?: SaveWriteCapture } = {},
 ): Promise<void> => saveVerifiedGeneration(indexedDbGenerationStore, key, player, manifest, options);
+/* Phase 3a fix (2026-11-24): call right after the manifest is made, in the same tick, and pass the result to
+   saveVerifiedGameData's `capture` (saveGenerations.ts SaveWriteCapture says why); release it when the save is over. */
+export const captureVerifiedSave = (key: string, player: Player, manifest: SaveIntegrityManifest): SaveWriteCapture | null =>
+  indexedDbGenerationStore.captureForWrite?.(key, player, manifest) ?? null;
+export const releaseVerifiedSaveCapture = (capture: SaveWriteCapture): void => { indexedDbGenerationStore.releaseCapture?.(capture); };
 
 /* Week Ahead (2026-11-12): the worker writes the week's save with its own store (services/weekAhead). */
 export const getVerifiedLiveSave = (key: string) => indexedDbGenerationStore.exportVerifiedLive?.(key) ?? null;
@@ -147,19 +197,102 @@ export const setVerifiedLiveSave = (key: string, info: { digest: string; token: 
   indexedDbGenerationStore.importVerifiedLive?.(key, info);
 };
 export const runInVerifiedSaveQueue = <T,>(key: string, operation: () => Promise<T>): Promise<T> => (
-  runInSaveQueue(indexedDbGenerationStore, key, operation)
+  /* Phase 3a: work done elsewhere on this slot (Week Ahead's take) also waits for the v6 commits already handed over */
+  runInSaveQueue(indexedDbGenerationStore, key, async () => { await indexedDbGenerationStore.settled(key); return operation(); })
 );
 export const stageVerifiedGameData = (
   key: string, player: Player, manifest: SaveIntegrityManifest, live: { digest: string; token: string | null },
-  options: { needsRecoveryCheckpoint?: boolean } = {},
+  options: { needsRecoveryCheckpoint?: boolean; stagedWeek?: unknown } = {},
 ): Promise<StagedSaveGeneration> => stageVerifiedGeneration(indexedDbGenerationStore, key, player, manifest, live, options);
-export const promoteStagedGameData = (key: string, staged: StagedSaveGeneration) => (
-  promoteStagedGeneration(indexedDbGenerationStore, key, staged)
+export const promoteStagedGameData = (key: string, staged: StagedSaveGeneration, live: { digest: string; token: string | null } | null = null) => (
+  promoteStagedGeneration(indexedDbGenerationStore, key, staged, live)
 );
 
-export const loadVerifiedGameData = async (key: string): Promise<VerifiedGameLoad> => (
-  loadVerifiedGeneration(indexedDbGenerationStore, key)
+/* Phase 5, 5-1b (28 Nov 2026): the week Week Ahead wrote ahead before the app closed, for the first tap after the career
+   opens again (App.tsx tryReopenWeek; services/weekAhead/reopenWeek.ts). peekStagedWeek reads the slot's three small heads
+   only. loadStagedWeek reads the staged career, checks every record (engine.ts loadV6Head) and the career against its
+   manifest, as an open does, and gives it back. promoteStagedWeek makes it live through the save worker, in the slot's
+   save queue, only on top of the live copy this session knows. A v6 slot only: an A/B staged week is never used after a
+   reopen (its older copy is the slot's backup). */
+export interface StagedWeekPeek {
+  writeId: string; basisWriteId: string | null; liveWriteId: string | null;
+  careerId: string; age: number; week: number; appVersion: string; digest: string; stagedWeek: unknown;
+}
+export const peekStagedWeek = async (key: string): Promise<StagedWeekPeek | null> => {
+  if (!/^actorEmpireSave_\d+$/.test(key) || !(await indexedDbGenerationStore.isV6Slot(key, true))) return null;
+  const found = await indexedDbGenerationStore.peekStagedV6(key);
+  if (!found) return null;
+  const { staged } = found;
+  return {
+    writeId: staged.writeId, basisWriteId: staged.basisWriteId, liveWriteId: found.liveWriteId,
+    careerId: staged.careerId, age: staged.age, week: staged.week, appVersion: staged.appVersion,
+    digest: staged.manifest.digest, stagedWeek: staged.stagedWeek ?? null,
+  };
+};
+export const loadStagedWeek = async (key: string, writeId: string): Promise<{
+  player: Player; manifest: SaveIntegrityManifest; needsRecoveryCheckpoint: boolean; ms: { load: number; verify: number };
+} | null> => {
+  const started = performance.now();
+  const loaded = await indexedDbGenerationStore.loadStagedV6(key, writeId);
+  if (!loaded) return null;
+  const read = performance.now();
+  const player = loaded.player as Player;
+  const verification = verifySaveIntegrity(player, loaded.staged.manifest);
+  if ('violations' in verification) throw new Error(`The week written ahead failed its check: ${verification.violations.slice(0, 3).join('; ')}`);
+  return {
+    player, manifest: loaded.staged.manifest, needsRecoveryCheckpoint: loaded.staged.needsRecoveryCheckpoint === true,
+    ms: { load: Math.round(read - started), verify: Math.round(performance.now() - read) },
+  };
+};
+/** The v6 commit this session knows as the slot's live one (null: none known, or an A/B slot). */
+export const knownLiveWriteIdOf = (key: string): string | null => writeIdOfV6LiveToken(getVerifiedLiveSave(key)?.token);
+export const promoteStagedWeek = (key: string, writeId: string, digest: string, live: { digest: string; token: string | null } | null) => (
+  promoteStagedGeneration(indexedDbGenerationStore, key, { slot: 'CURRENT', digest, token: v6StagedToken(writeId) }, live)
 );
+
+export const loadVerifiedGameData = async (key: string): Promise<VerifiedGameLoad> => {
+  /* Phase 3a, the exit door (saveV6Exit): a v6 slot is written back as an A/B copy before it opens, and leaves v6.
+     A failure leaves it on v6 (it opens as v6 and the door is tried again next time). */
+  if (getSaveWriterConfig().saveV6Exit && /^actorEmpireSave_\d+$/.test(key) && await indexedDbGenerationStore.isV6Slot(key, true)) {
+    try {
+      const [player, manifest] = await indexedDbGenerationStore.readMany!([key, `${key}__integrity`]);
+      if (player && typeof player === 'object' && (player as { kind?: unknown }).kind !== 'ACTOR_EMPIRE_INVALID_PAYLOAD' && manifest) {
+        await indexedDbGenerationStore.exitV6(key, player as SavedPlayer, manifest as SaveIntegrityManifest);
+        addBreadcrumb('save_v6:exit_door', { key });
+      }
+    } catch (error) {
+      recordNonFatal(error, 'v6_exit_door_failed', { key });
+    }
+  }
+  return loadVerifiedGeneration(indexedDbGenerationStore, key);
+};
+
+/** Phase 3a: whether the slot's live save is the new save (v6). */
+export const isV6SaveSlot = (key: string): Promise<boolean> => indexedDbGenerationStore.isV6Slot(key, true);
+
+/** Phase 3a: a v6 slot's pre-v6 snapshot (its A/B copies, kept untouched when it moved to v6), read only, or null. */
+export const peekPreV6Snapshot = async (key: string): Promise<{ player: SavedPlayer; savedAt: number | null; appVersion: string | null } | null> => {
+  if (!(await indexedDbGenerationStore.isV6Slot(key, true))) return null;
+  try {
+    const load = await loadVerifiedGeneration(abGenerationStore, key);
+    return load.status === 'CURRENT' ? { player: load.player, savedAt: load.savedAt, appVersion: load.appVersion } : null;
+  } catch {
+    return null;
+  }
+};
+/** Phase 3a: restores the pre-v6 snapshot as the slot's newest v6 commit (the snapshot itself stays). */
+export const recoverPreV6Snapshot = async (key: string): Promise<SavedPlayer> => {
+  const [player, manifest] = await (abGenerationStore.readMany ? abGenerationStore.readMany([key, `${key}__integrity`]) : Promise.all([abGenerationStore.read(key), abGenerationStore.read(`${key}__integrity`)]));
+  if (!player || typeof player !== 'object' || !manifest) throw new Error('The copy from before the new save could not be read.');
+  await saveVerifiedGeneration(indexedDbGenerationStore, key, player as SavedPlayer, manifest as SaveIntegrityManifest, { retainPrevious: true });
+  const reloaded = await loadVerifiedGeneration(indexedDbGenerationStore, key);
+  if (reloaded.status !== 'CURRENT') throw new Error('The restored copy failed its check after the restore.');
+  return reloaded.player;
+};
+/** Phase 3a: waits for every v6 commit already handed over for this slot (an export reads what is saved). */
+export const waitForSavedGameData = (key: string): Promise<void> => indexedDbGenerationStore.settled(key);
+/** 25 Nov 2026: whether a v6 save of this slot is still being written by the save worker. */
+export const isSavedGameDataInFlight = (key: string): boolean => v6Writer.inFlight?.(key) === true;
 
 export const peekVerifiedPreviousGameData = async (key: string): Promise<Player | null> => (
   peekPreviousGeneration(indexedDbGenerationStore, key)
@@ -172,6 +305,18 @@ export const peekVerifiedPreviousCopy = async (key: string) => (
 
 export const recoverPreviousGameData = async (key: string): Promise<Player> => (
   recoverPreviousGeneration(indexedDbGenerationStore, key)
+);
+
+/** Week-speed Phase 2b (2026-11-22): the slot's pre-change copy (its meta is a few bytes; the copy is a whole career,
+ *  read only when it is about to be offered), and its restore (services/saveGenerations.ts). */
+export const peekPreChangeMeta = async (key: string) => (
+  peekPreChangeMetaFor(indexedDbGenerationStore, key)
+);
+export const peekVerifiedPreChangeCopy = async (key: string) => (
+  peekPreChangeCopyFor(indexedDbGenerationStore, key)
+);
+export const recoverPreChangeGameData = async (key: string): Promise<Player> => (
+  recoverPreChangeFor(indexedDbGenerationStore, key)
 );
 
 /* Phase 1 of the week-speed plan (2026-11-17), the purchase ledger (plan rule 5), on today's A/B save. Each paid
@@ -290,6 +435,8 @@ export const loadGameData = async (key: string): Promise<any> => {
   startPerformanceTrace(traceName, { key });
   const startedAt = performance.now();
   try {
+      /* Phase 3a: Send to dev reads what is saved, after the v6 commits already handed over */
+      await indexedDbGenerationStore.settled(key).catch(() => undefined);
       const result = await indexedDbGenerationStore.read(key);
       if (result && typeof result === 'object' && (result as any).kind === 'ACTOR_EMPIRE_INVALID_PAYLOAD') {
         throw new Error('Saved payload failed its content verification.');
@@ -349,8 +496,14 @@ export const listGameDataKeys = async (): Promise<string[]> => {
 
 export const exportPublicGameData = async (): Promise<Array<{ key: string; value: any }>> => {
   try {
-      const keys = (await listGameDataKeys())
-        .filter(key => key === 'actorEmpireSave' || /^actorEmpireSave_[1-3]$/.test(key));
+      /* Phase 3a: a slot on the new save may hold no A/B key at all (a career started after the switch): its v6 heads
+         list it. Every slot's saves already handed over are waited for, so the export holds what was saved. */
+      const all = await listGameDataKeys();
+      const keys = [...new Set([
+        ...all.filter(key => key === 'actorEmpireSave' || /^actorEmpireSave_[1-3]$/.test(key)),
+        ...all.map(key => /^v6:(actorEmpireSave_[1-3]):head:[AB]$/.exec(key)?.[1]).filter((key): key is string => Boolean(key)),
+      ])].sort();
+      await Promise.all(keys.map(key => indexedDbGenerationStore.settled(key).catch(() => undefined)));
       const entries = await Promise.all(keys.map(async key => ({
           key,
           value: await loadGameData(key),

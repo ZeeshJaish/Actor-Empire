@@ -6,7 +6,8 @@
  *   minVersion?: 'x.y.z', maxVersion?: 'x.y.z', limits?: { key: number } } (limits since the 19 Nov crash fix).
  * - What a launch reads is kept on the device and used from the NEXT launch: a switch never changes a running
  *   game. A launch with nothing kept (first launch, no network, no document, no read rule) uses the defaults below,
- *   which are the build as it was tested: every switch on.
+ *   which are the build as it was tested: every switch on, Phase 2b's format 2 writers (services/saveWriterConfig.ts)
+ *   among them since 26 Nov 2026. Switches gate writes only, never reads (the plan's rule 4).
  * - percent rolls a switch out to that share of installs: a stable hash of the install id and the switch name.
  *   ram limits it to phone memory classes (lt3, 3_4, 4_6, 6_8, 8p, unknown).
  * - Each launch sets one Crashlytics key, `switches`, naming the switches that are on, so ANRs and crashes can be
@@ -18,17 +19,35 @@ export type SwitchName = 'weekAhead' | 'hideSaveSkip' | 'openSaveSkip' | 'androi
     /* Crash fix (19 Nov 2026), qa/2026-11-19-crash-scene/FIX-PLAN.md: launchPreload is item 2.1 (the start menu
        reads a career only where it fits), launchLadder item 1.8 (the start-up guard and the light start),
        adsAfterOpen item 2.2 (the ad SDK and its two full-screen ads start after a career has opened). */
-    | 'launchPreload' | 'launchLadder' | 'adsAfterOpen';
+    | 'launchPreload' | 'launchLadder' | 'adsAfterOpen'
+    /* Phase 2b (19 Nov 2026): the format 2 writers; they gate writes only */
+    | 'cinemaReceiptV2' | 'faceTable' | 'cinemaCellPacking'
+    /* Phase 3a (23 Nov 2026), the new save (services/saveV6): saveV6 writes it (on by default, Zeesh 23 Nov: the beta
+       first, then everyone); saveV6Exit is the emergency door back to the A/B save (off). Both gate writes only. */
+    | 'saveV6' | 'saveV6Exit'
+    /* Phase 5, 5-1b (28 Nov 2026): the week written ahead before the app closed is kept with what else it brought, and the
+       first tap after the career opens again takes it (services/weekAhead/reopenWeek.ts). It gates the writes: the mark on
+       the staged week and the promote at that tap. */
+    | 'reopenWeek';
 
 /** Short names for the Crashlytics key (it holds at most 1 KB). */
 const SHORT: Record<SwitchName, string> = {
     weekAhead: 'wa', hideSaveSkip: 'hide', openSaveSkip: 'open', androidTrimFilter: 'trim', forecastWorkerCopy: 'fc',
     launchPreload: 'lp', launchLadder: 'ld', adsAfterOpen: 'ad',
+    cinemaReceiptV2: 'rv2', faceTable: 'ft', cinemaCellPacking: 'cp',
+    saveV6: 'v6', saveV6Exit: 'v6x',
+    reopenWeek: 'rw',
 };
 export const SWITCH_NAMES = Object.keys(SHORT) as SwitchName[];
 const DEFAULTS: Record<SwitchName, boolean> = {
     weekAhead: true, hideSaveSkip: true, openSaveSkip: true, androidTrimFilter: true, forecastWorkerCopy: true,
     launchPreload: true, launchLadder: true, adsAfterOpen: true,
+    /* Phase 2b's writers, on since 26 Nov 2026 (Zeesh: "2b chalu karo"; every test of 22-23 Nov passed with them on). The
+       document can still turn any of them off. The face table only acts in the v6 save (App.tsx), where it is made in the
+       save worker: in the A/B save it would slow every save on the main thread (19 Nov). */
+    cinemaReceiptV2: true, faceTable: true, cinemaCellPacking: true,
+    saveV6: true, saveV6Exit: false,
+    reopenWeek: true,
 };
 
 /** limits (crash fix, 19 Nov 2026): numbers a switch reads, by key, used only where the rule applies to this

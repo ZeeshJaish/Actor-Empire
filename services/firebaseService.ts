@@ -1276,7 +1276,11 @@ export const recordNonFatal = (
   if (nonFatalSink) { nonFatalSink(error, label, context); return; }
   if (!isNativeTelemetry()) return;
   const message = getErrorMessage(error);
-  const safeContext = sanitizeParams({ ...getCompactTraceParams(), ...context });
+  /* 24 Nov 2026: a storage error carries the device's own error and how many opens were tried (indexedDbResilience) */
+  const storageDetail = error && typeof error === 'object' && typeof (error as { deviceError?: unknown }).deviceError === 'string'
+    ? { device_error: (error as { deviceError: string }).deviceError, storage_attempts: Number((error as { attempts?: unknown }).attempts) || 1 }
+    : {};
+  const safeContext = sanitizeParams({ ...getCompactTraceParams(), ...storageDetail, ...context });
   const keysAndValues = Object.entries(safeContext).map(([key, value]) => ({
     key,
     value,

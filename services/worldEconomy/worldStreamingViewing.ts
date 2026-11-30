@@ -23,7 +23,7 @@ import type {
     WorldStreamingViewingSnapshot,
     WorldStreamingViewingState,
 } from '../../types';
-import { createDeterministicId, createDeterministicRng } from '../deterministicRandom';
+import { createDeterministicId, createDeterministicRng, hashDeterministicSeed, hashDeterministicSeedAfter } from '../deterministicRandom';
 import { normalizeOwnedStreamingPlatformState } from '../ownedStreamingPlatform';
 import { getStreamingInfrastructureOperationsEffects } from '../streamingInfrastructureOperations';
 import { getStreamingIncidentHarm } from '../streamingIncidentHarm';
@@ -73,6 +73,9 @@ import {attachStreamingRoyaltyReceipts} from './worldStreamingRoyaltyAttribution
 import { streamingCampaignTitleFit } from '../campaigns/streamingCampaignEffects';
 
 export const WORLD_STREAMING_VIEWING_SCHEMA_VERSION = 2 as const;
+/** A country's rows while their own week is being built: whole (26 Nov 2026; after the week the career keeps only what a
+ *  later week, a screen or a save reads of them, viewingRowsAtRest.ts). */
+const weekRowsOf = (country: WorldStreamingViewingCountryState): WorldStreamingViewingCountryTitleState[] => country.titlePerformance as WorldStreamingViewingCountryTitleState[];
 const MAX_SNAPSHOTS = 52;
 
 const clamp = (value: number, minimum: number, maximum: number): number => (
@@ -89,10 +92,23 @@ export const createStreamingTitleRouteCache = <T,>(
     evaluate: (projectId: string, countryId: string, route: StreamingTitleAccessRoute) => T,
 ): ((projectId: string, countryId: string, route: StreamingTitleAccessRoute) => T) => {
     const decisions = new Map<string, T>();
+    /* Streaming bloat B3 (24 Nov 2026): text ids find their answer through maps (title → country → route) instead of a
+       JSON key built for every ask; for text, equal JSON keys meant equal ids, so the answers are the same. */
+    const byTitle = new Map<string, Map<string, Map<string, T>>>();
     return (projectId, countryId, route) => {
         const routeKey = route.kind === 'SUBSCRIPTION'
             ? `${route.kind}:${route.planId}`
             : route.kind;
+        if (typeof projectId === 'string' && typeof countryId === 'string') {
+            let byCountry = byTitle.get(projectId);
+            if (!byCountry) byTitle.set(projectId, byCountry = new Map());
+            let byRoute = byCountry.get(countryId);
+            if (!byRoute) byCountry.set(countryId, byRoute = new Map());
+            if (byRoute.has(routeKey)) return byRoute.get(routeKey)!;
+            const decision = evaluate(projectId, countryId, route);
+            byRoute.set(routeKey, decision);
+            return decision;
+        }
         const key = JSON.stringify([projectId, countryId, routeKey]);
         if (decisions.has(key)) return decisions.get(key)!;
         const decision = evaluate(projectId, countryId, route);
@@ -256,12 +272,75 @@ const readViewingState = (input: WorldStreamingViewingState | undefined, absolut
     ));
 };
 
+/* Streaming bloat B3 (24 Nov 2026): the value at index k of the finite numbers once sorted (what
+   Float64Array.from(values).sort()[k] reads), found by partitioning around a median-of-three value instead of sorting
+   them all (the split below sorted ~600 fractions per cohort only to read one). Reorders `values` (a copy). After a
+   partition every value left of the range is <= every value in it <= every value right of it, so the value at k is
+   the same; past 64 partitions (never on real weights) the range left is sorted, which reads the same value. */
+const kthSmallest = (values: Float64Array, k: number): number => {
+    let left = 0, right = values.length - 1, rounds = 0;
+    while (right > left) {
+        if (++rounds > 64) return values.subarray(left, right + 1).sort()[k - left];
+        const a = values[left], b = values[(left + right) >> 1], c = values[right];
+        const pivot = a < b ? (b < c ? b : a < c ? c : a) : (a < c ? a : b < c ? c : b);
+        let i = left, j = right;
+        while (i <= j) {
+            while (values[i] < pivot) i++;
+            while (values[j] > pivot) j--;
+            if (i <= j) { const swap = values[i]; values[i] = values[j]; values[j] = swap; i++; j--; }
+        }
+        if (k <= j) right = j;
+        else if (k >= i) left = i;
+        else return values[k];
+    }
+    return values[k];
+};
+
+/* Streaming bloat B3 (24 Nov 2026): the week splits every country's viewers over its titles with this (11% of a big
+   service's week). The same split, made the way allocateStreamingStoreUnits already makes it (Lag rounds 2-3, 9 Nov):
+   the same weights, sums and floors in the same order, and the one unit each of the `remaining` largest fractions
+   gets (ties to the lower index) found from the cut-off instead of sorting an object per title. Anything not finite
+   is split as before. */
 const distributeInteger = (total: number, weights: number[]): number[] => {
     const safeTotal = Math.max(0, Math.round(Number(total) || 0));
     if (!weights.length) return [];
-    const safeWeights = weights.map(value => Math.max(0, Number(value) || 0));
-    const weightTotal = safeWeights.reduce((sum, value) => sum + value, 0);
+    const size = weights.length;
+    const safeWeights = new Array<number>(size);
+    let weightTotal = 0;
+    for (let index = 0; index < size; index++) {
+        const weight = Math.max(0, Number(weights[index]) || 0);
+        safeWeights[index] = weight;
+        weightTotal = weightTotal + weight;
+    }
     if (!safeTotal || weightTotal <= 0) return weights.map(() => 0);
+    const result = new Array<number>(size);
+    const fractions = new Float64Array(size);
+    let floors = 0, finite = true;
+    for (let index = 0; index < size; index++) {
+        const value = safeTotal * safeWeights[index] / weightTotal;
+        const floor = Math.floor(value);
+        result[index] = floor;
+        floors = floors + floor;
+        const fraction = value - floor;
+        if (!Number.isFinite(fraction)) finite = false;
+        fractions[index] = fraction;
+    }
+    let remaining = safeTotal - floors;
+    if (finite && Number.isFinite(remaining)) {
+        if (remaining <= 0) return result;
+        if (remaining >= size) { for (let index = 0; index < size; index++) result[index] += 1; return result; }
+        const cutoff = kthSmallest(Float64Array.from(fractions), size - remaining);
+        let ties = remaining;
+        for (let index = 0; index < size; index++) if (fractions[index] > cutoff) ties--;
+        for (let index = 0; index < size; index++) {
+            if (fractions[index] > cutoff) result[index] += 1;
+            else if (fractions[index] === cutoff && ties > 0) { result[index] += 1; ties--; }
+        }
+        return result;
+    }
+    return distributeIntegerAsBefore(safeTotal, safeWeights, weightTotal);
+};
+const distributeIntegerAsBefore = (safeTotal: number, safeWeights: number[], weightTotal: number): number[] => {
     const exact = safeWeights.map((weight, index) => ({ index, value: safeTotal * weight / weightTotal }));
     const result = exact.map(item => Math.floor(item.value));
     let remaining = safeTotal - result.reduce((sum, value) => sum + value, 0);
@@ -866,6 +945,29 @@ const resolveLanguageFit = (
     return { fit, native: false, uncoveredFit, coverage: localizationCoverageShare(fit) };
 };
 
+/* Streaming bloat B3 (24 Nov 2026): every title in every country's cohort draws its score and engagement from a seed
+   text `<service seed>:we6-…:<week>:<country>:<cohort>:<title>` (about 1.3 million seeds a week on a 600-title
+   service, ~1 s of hashing). Only the title changes inside a cohort, so the cohort's part is hashed once and each
+   title's text is hashed on from there (hashDeterministicSeedAfter): the same seed, so the same numbers. With
+   __AE_WEEK_MEMO_CHECK__ (the week tests) the whole text is hashed as well, and a different seed is a memo change. */
+type ViewingSeedCheckGlobals = {
+    __AE_WEEK_MEMO_CHECK__?: boolean;
+    __AE_WEEK_MEMO_CHANGES__?: Array<{ name: string; role: string; path: string }>;
+    __AE_WEEK_MEMO_HITS__?: Record<string, number>;
+};
+const viewingSeed = (prefixHash: number, prefix: string, title: string): number => {
+    const seed = hashDeterministicSeedAfter(prefixHash, title);
+    const checks = globalThis as ViewingSeedCheckGlobals;
+    if (checks.__AE_WEEK_MEMO_CHECK__) {
+        const hits = (checks.__AE_WEEK_MEMO_HITS__ ||= {});
+        hits.viewingSeedAfterCohort = (hits.viewingSeedAfterCohort || 0) + 1;
+        if (hashDeterministicSeed(prefix + title) !== seed) {
+            (checks.__AE_WEEK_MEMO_CHANGES__ ||= []).push({ name: 'viewingSeed', role: 'after-cohort', path: prefix + title });
+        }
+    }
+    return seed;
+};
+
 const scoreCandidate = (
     player: Player,
     candidate: ViewingCandidate,
@@ -874,6 +976,7 @@ const scoreCandidate = (
     absoluteWeek: number,
     countryLanguages: string[],
     countryLocalization: StreamingCountryLocalization,
+    scoreSeed: { prefix: string; hash: number },
 ): { score: number; languageFit: number; native: boolean; uncoveredFit: number; coverage: number } => {
     const platform = player.ownedStreamingPlatform;
     const language = resolveLanguageFit(candidate, countryLanguages, cohort, countryLocalization);
@@ -895,7 +998,8 @@ const scoreCandidate = (
     /* #145: a title's campaigns pull more viewers where they built awareness */
     const campaignFit = streamingCampaignTitleFit(platform, candidate.entry.projectId, countryId);
     const reliability = clamp((platform.infrastructureSetup?.reliabilityTarget || platform.metrics.technologyHealth || 75) / 100, .65, 1);
-    const rng = createDeterministicRng(`${platform.simulationSeed}:we6-score:${absoluteWeek}:${countryId}:${cohort.id}:${candidate.entry.projectId}`);
+    // B3: the seed of `${platform.simulationSeed}:we6-score:${absoluteWeek}:${countryId}:${cohort.id}:${projectId}`
+    const rng = createDeterministicRng(viewingSeed(scoreSeed.hash, scoreSeed.prefix, `${candidate.entry.projectId}`));
     const variance = .94 + rng() * .12;
     return {
         score: Math.max(.01, qualityFit * genreFit * languageFit * prestigeFit * fandomFit * marketingFit
@@ -1196,8 +1300,11 @@ function* buildViewingStateSteps(
                 unmetDemandAccounts += cohortAccessible;
                 return;
             }
+            // B3: the cohort's part of each title's seed text, hashed once (the same text scoreCandidate used to build)
+            const scoreSeedPrefix = `${preparedPlayer.ownedStreamingPlatform.simulationSeed}:we6-score:${absoluteWeek}:${countryId}:${audienceCohort.id}:`;
+            const scoreSeed = { prefix: scoreSeedPrefix, hash: hashDeterministicSeed(scoreSeedPrefix) };
             const scored = eligible.map(candidate => scoreCandidate(preparedPlayer, candidate, countryId, audienceCohort, absoluteWeek,
-                countryLanguages, countryLocalization));
+                countryLanguages, countryLocalization, scoreSeed));
             const meanScore = scored.reduce((sum, row) => sum + row.score, 0) / Math.max(1, scored.length);
             const tierEngagement = accessKind === 'FREE_AD' ? freeTierEngagement : 1;
             const baseEngagement = (mean: number): number => Math.min(.92, clamp(.24 + audienceCohort.entertainmentAppetiteIndex * .0042
@@ -1254,6 +1361,9 @@ function* buildViewingStateSteps(
                     }
                 });
             }
+            // B3: the cohort's part of each title's engagement seed text, hashed once
+            const engagementSeedPrefix = `${platform.simulationSeed}:we6-engagement:${absoluteWeek}:${countryId}:${audienceCohort.id}:`;
+            const engagementSeedHash = hashDeterministicSeed(engagementSeedPrefix);
             eligible.forEach((candidate, index) => {
                 const paidViewingAccounts = accessKind === 'SUBSCRIPTION' ? ownedByTitle[index] || 0 : 0;
                 const freeViewingAccounts = accessKind === 'FREE_AD' ? ownedByTitle[index] || 0 : 0;
@@ -1262,7 +1372,8 @@ function* buildViewingStateSteps(
                 const viewingAccounts = paidViewingAccounts + freeViewingAccounts + sharedViewingAccounts;
                 if (viewingAccounts <= 0 && piracyViewingAccounts <= 0) return;
                 const score = scored[index];
-                const rng = createDeterministicRng(`${platform.simulationSeed}:we6-engagement:${absoluteWeek}:${countryId}:${audienceCohort.id}:${candidate.entry.projectId}`);
+                // the seed of `${platform.simulationSeed}:we6-engagement:${absoluteWeek}:${countryId}:${audienceCohort.id}:${projectId}`
+                const rng = createDeterministicRng(viewingSeed(engagementSeedHash, engagementSeedPrefix, `${candidate.entry.projectId}`));
                 const completionRate = roundRate(clamp(
                     .3 + candidate.quality * .005 + score.languageFit * .13
                     + (candidate.entry.projectType === 'MOVIE' ? .04 : 0)
@@ -1423,7 +1534,7 @@ function* buildViewingStateSteps(
     }>();
     if (pricing.streams.includes('ads')) {
         Object.values(countryStates).forEach(country => {
-            const rows = country.titlePerformance;
+            const rows = weekRowsOf(country);
             const eligibleHours = rows.map(adHoursFor);
             const totalEligibleHours = eligibleHours.reduce((sum, hours) => sum + hours, 0);
             const playerCustomers = customers.countries[country.countryId]?.platformSummaries.find(row => row.platformId === 'PLAYER');
@@ -1487,7 +1598,7 @@ function* buildViewingStateSteps(
     const playerAdOutcomes = clearDeliveredStreamingAds(preparedPlayer, absoluteWeek, rivalViewing,
         pricing.streams.includes('ads') ? Object.values(countryStates).map(country => ({
             platformId: 'PLAYER', countryId: country.countryId,
-            eligibleHours: country.titlePerformance.reduce((sum, row) => sum + Math.max(0,
+            eligibleHours: weekRowsOf(country).reduce((sum, row) => sum + Math.max(0,
                 adHoursFor(row) - (passAllocations.get(`${country.countryId}:${row.projectId}`)?.coveredHours || 0)), 0),
             minutesPerHour: adMinutesFor(country.countryId),
             audienceQualityIndex: resolvePlayerStreamingCommerceCapabilityIndex(
@@ -1499,7 +1610,7 @@ function* buildViewingStateSteps(
     const playerTitleAds = new Map<string, { filledImpressions: number; revenue: number }>();
     Object.values(countryStates).forEach(country => {
         const outcome = playerAdOutcomes.get(country.countryId);
-        const weights = country.titlePerformance.map(row => Math.max(0,
+        const weights = weekRowsOf(country).map(row => Math.max(0,
             adHoursFor(row) - (passAllocations.get(`${country.countryId}:${row.projectId}`)?.coveredHours || 0)));
         const impressions = distributeInteger(outcome?.filledImpressions || 0, weights);
         const revenues = distributeInteger(outcome?.revenue || 0, weights);
@@ -1605,11 +1716,26 @@ function* buildViewingStateSteps(
         const rawByCountry=title.countryPerformance.map((country,i)=>{
             const raw={...rawCommercial};
             (Object.keys(raw) as Array<keyof typeof raw>).forEach(key=>{raw[key]=rawByField[key][i];});
+            /* Streaming bloat B3 (24 Nov 2026): a country's store sources often ask the same route (each STORE source asks
+               RENTAL, then PURCHASE): 4.6 million asks a week on a 600-title service, 716,000 of them different. The
+               reader answers one unchanging player, so each route's answer for this title and country is asked once and
+               kept for this country's sources only; a plan id that is not text is asked every time, as before. */
+            const allowedByRoute=new Map<string,boolean>();
+            const routeAllowed=(route:StreamingTitleAccessRoute):boolean=>{
+                const key=route.kind==='SUBSCRIPTION' ? (typeof route.planId==='string' ? `SUBSCRIPTION:${route.planId}` : null) : route.kind;
+                if (key===null) return storeSourceRoutes!(title.projectId,country.countryId,route).allowed;
+                let allowed=allowedByRoute.get(key);
+                if (allowed===undefined) {
+                    allowed=storeSourceRoutes!(title.projectId,country.countryId,route).allowed;
+                    allowedByRoute.set(key,allowed);
+                }
+                return allowed;
+            };
             const funded=fundStreamingAncillaryRevenue(raw,pricing,(choices[country.countryId]?.storeSources.PLAYER || []).filter(source=>{
                 const routes = source.kind==='SUBSCRIPTION' ? [{kind:'SUBSCRIPTION' as const,planId:source.planId || ''}]
                     : source.kind==='FREE_AD' ? [{kind:'AD_SUPPORTED' as const}] : [{kind:'RENTAL' as const},{kind:'PURCHASE' as const}];
                 storeSourceRoutes ??= createPlayerStreamingTitleRouteEvaluator(preparedPlayer, absoluteWeek);
-                return routes.some(route=>storeSourceRoutes!(title.projectId,country.countryId,route).allowed);
+                return routes.some(routeAllowed);
             }));
             royaltySourceReceipts.push(...funded.map(row=>({...row,platformId:'PLAYER',countryId:country.countryId,projectId:title.projectId})));
             return raw;
@@ -1742,7 +1868,7 @@ function* buildViewingStateSteps(
         };
     });
     Object.values(countryStates).forEach(country => {
-        country.revenue = sumRevenue(country.titlePerformance.map(title => title.revenue));
+        country.revenue = sumRevenue(weekRowsOf(country).map(title => title.revenue));
     });
     const totalViewingAccounts = titlePerformance.reduce((sum, row) => sum + row.viewingAccounts, 0);
     const accessMix = titlePerformance.reduce<WorldStreamingViewingAccessMix>((sum, row) => ({
@@ -1782,8 +1908,8 @@ function* buildViewingStateSteps(
                 platformName: platform.identity!.name,
                 totalViewingAccounts: playerCountry.titlePerformance.reduce((sum, row) => sum + row.viewingAccounts, 0),
                 estimatedViewers: playerCountry.titlePerformance.reduce((sum, row) => sum + row.estimatedViewers, 0),
-                totalStarts: playerCountry.titlePerformance.reduce((sum, row) => sum + row.starts, 0),
-                totalHoursViewed: playerCountry.titlePerformance.reduce((sum, row) => sum + row.hoursViewed, 0),
+                totalStarts: weekRowsOf(playerCountry).reduce((sum, row) => sum + row.starts, 0),
+                totalHoursViewed: weekRowsOf(playerCountry).reduce((sum, row) => sum + row.hoursViewed, 0),
                 unmetDemandAccounts: playerCountry.unmetDemandAccounts,
                 accessMix: { ...playerCountry.accessMix },
                 revenue: { ...playerCountry.revenue },

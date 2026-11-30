@@ -14,6 +14,7 @@ import type {
     IndustryMediaVoiceArchetype,
 } from '../../types';
 import { createDeterministicId, createDeterministicRng } from '../deterministicRandom';
+import { readPastFilmNames } from '../pastFilms';
 import { normalizeIndustryEventLedger } from './industryEventLedger';
 import { normalizeIndustryMediaWorld } from './industryMediaLedger';
 import { composeCopy, fillCopy, pickCopy, pickFreshCopy, sentenceStart } from './mediaCopyVariety';
@@ -87,7 +88,8 @@ export interface IndustryMediaClaimNames {
 }
 
 export const createIndustryMediaClaimNames = (player: Player): IndustryMediaClaimNames => {
-    const titles = new Map<string, string>();
+    /* Phase 3b (26 Nov 2026): the rivals' past films keep their names (pastFilms.ts) */
+    const titles = new Map<string, string>(readPastFilmNames(player.world?.pastFilms));
     Object.values(player.world?.industryProductions || {}).forEach(production => {
         const title = typeof production?.title === 'string' ? production.title.trim() : '';
         if (!title) return;

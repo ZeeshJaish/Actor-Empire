@@ -1,5 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { resolveSaveFaceTable } from './saveFaceTable';
+import { careerHasFormat2Content } from './saveWriterConfig';
 import { APP_DISPLAY_VERSION } from './appVersion';
 import { BRIDGE_CHUNK_CHARS, splitForBridge } from './bridgeChunks';
 import { exportPublicGameData, loadGameData, replaceAllVerifiedGameData } from './storage';
@@ -340,9 +341,13 @@ const buildArchive = async (): Promise<SaveTransferArchive> => {
   } catch {
     mediaRecords = [];
   }
+  /* Week-speed Phase 2b (2026-11-19): an export carries complete players, so the store's encodings (face table,
+     packed cells) never reach it; a version 2 cinema receipt is content and does. Such an export is version 2:
+     2a's importer reads it, and older ones refuse it as not valid instead of importing a save they cannot load. */
+  const formatVersion = indexedDbEntries.some(entry => careerHasFormat2Content(entry.value)) ? 2 : ARCHIVE_FORMAT_VERSION;
   const body: SaveTransferBody = {
     format: ARCHIVE_FORMAT,
-    formatVersion: ARCHIVE_FORMAT_VERSION,
+    formatVersion,
     appVersion: APP_DISPLAY_VERSION,
     exportedAt: new Date().toISOString(),
     platform: Capacitor.getPlatform(),

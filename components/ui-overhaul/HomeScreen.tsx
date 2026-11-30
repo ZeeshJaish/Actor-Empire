@@ -447,6 +447,40 @@ const CSS = `
   font-size:10.5px;font-weight:800;letter-spacing:.08em;
   padding:4px 9px;border-radius:8px;background:rgba(60,34,0,.22);color:rgba(36,22,6,.85);
 }
+/* 29 Nov 2026 (Zeesh picked the third preview: "We keep that third one"): while the week plays, the button fades to a
+   dark plate and says so in two lines, a gold bar sweeps along a thin track under the text and a faint shine crosses it. The bar, the shine
+   and the fade are transform/opacity animations on their own layers, so the compositor keeps them moving while the week
+   holds the page. Same 56px height, so nothing on Home moves. W n stays in the DOM (the week checks read it), hidden. */
+.ae-cta.is-processing{color:var(--gold-hi);cursor:default;box-shadow:0 16px 42px -20px rgba(248,168,16,.4);}
+.ae-cta.is-processing::before{
+  content:"";position:absolute;z-index:0;top:0;right:0;bottom:0;left:0;border-radius:inherit;pointer-events:none;
+  background:linear-gradient(160deg,#2a200e 0%,#1a140a 60%,#120e07 100%);
+  box-shadow:inset 0 0 0 1px rgba(248,168,16,.32);
+  animation:ae-work-in .18s ease-out both;
+}
+@keyframes ae-work-in{from{opacity:0;}to{opacity:1;}}
+.ae-cta.is-processing::after{
+  background:linear-gradient(100deg,rgba(255,224,140,0),rgba(255,224,140,.09),rgba(255,224,140,0));
+  animation:ae-work-sheen 2.2s linear infinite;
+}
+@keyframes ae-work-sheen{0%{transform:translateX(0) skewX(-16deg);}100%{transform:translateX(678.57%) skewX(-16deg);}}
+.ae-cta.is-processing .ae-next{display:none;}
+.ae-cta-work{display:flex;flex-direction:column;align-items:center;gap:3px;white-space:nowrap;padding-bottom:5px;}
+.ae-cta-work-t{font-size:15px;line-height:18px;}
+.ae-cta-work-s{font-size:11px;line-height:13px;font-weight:550;letter-spacing:0;color:rgba(255,224,140,.62);}
+/* 30 Nov 2026: the sweeping bar runs in its own straight track under the text. At the button's foot (first try) it sat on the
+   rounded clip and the border and the Redmi did not draw it at all (runs/redmi-p5/smoke-button/frames); a plain rectangle clips it. */
+.ae-cta>.ae-cta-track{
+  position:absolute;z-index:2;left:24px;right:24px;bottom:6px;height:3px;overflow:hidden;pointer-events:none;
+  background:rgba(248,168,16,.12);
+}
+.ae-cta-track>i{
+  position:absolute;top:0;bottom:0;left:0;width:30%;
+  background:linear-gradient(90deg,rgba(248,168,16,0),var(--gold) 30%,var(--gold-hi) 70%,rgba(248,192,32,0));
+  transform:translateX(-100%);will-change:transform;animation:ae-work-bar 1.5s cubic-bezier(.45,0,.55,1) infinite;
+}
+/* from just off the track's left end (-100% of the 30% bar) to just off its right end (100% of the track = 333.33% of it) */
+@keyframes ae-work-bar{0%{transform:translateX(-100%);}100%{transform:translateX(333.33%);}}
 
 .ae-nav{
   position:relative;margin-top:12px;height:60px;border-radius:21px;overflow:hidden;
@@ -1093,14 +1127,23 @@ export default function ActorEmpireHome({
       {/* ---------------- dock ---------------- */}
       <div className={"ae-dock" + (showNavigation ? "" : " is-under-shell-nav")}>
         <button
-          className="ae-cta ae-anim"
+          className={"ae-cta ae-anim" + (isProcessing ? " is-processing" : "")}
           style={cssVar("--d", ".28s")}
           onClick={onAgeUp}
           disabled={isProcessing}
+          aria-busy={isProcessing || undefined}
           data-tutorial-id="home-next-week"
         >
-          <span className={isProcessing ? "animate-pulse" : undefined}>{isProcessing ? "Processing Week" : "Age Up Week"}</span>
+          {isProcessing ? (
+            <span className="ae-cta-work">
+              <span className="ae-cta-work-t">Processing your week…</span>
+              <span className="ae-cta-work-s">Big world this week, almost there</span>
+            </span>
+          ) : (
+            <span>Age Up Week</span>
+          )}
           <span className="ae-next">W {nextWeek}</span>
+          {isProcessing && <span className="ae-cta-track" aria-hidden="true"><i /></span>}
         </button>
 
         {showNavigation && <nav className="ae-nav ae-anim" style={cssVar("--d", ".32s")}>

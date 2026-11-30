@@ -11,6 +11,7 @@ import type {
 import { createDeterministicId, createDeterministicRng } from '../deterministicRandom';
 import { createProductionCalendar } from '../productionCalendar';
 import { reserveProjectTalentBookings } from '../talentBookings';
+import { readPastFilmsByStudio } from '../pastFilms';
 import { STUDIO_CATALOG } from '../studioLogic';
 import { PLATFORM_AI_PROFILES } from './platformAiProfiles';
 import {
@@ -122,6 +123,9 @@ export const selectPlatformAiProducer = (
             counts[production.producerStudioId] = (counts[production.producerStudioId] || 0) + 1;
             return counts;
         }, {});
+    readPastFilmsByStudio(input.player.world.pastFilms).forEach((made, studioId) => {
+        activeProductionsByStudio[studioId] = (activeProductionsByStudio[studioId] || 0) + made.length;
+    });
     const candidatesById = new Map(getPlatformAiProducerCandidates(input.player).map(candidate => [candidate.id, candidate]));
     const candidates = [...new Set([...profile.producerStudioPreferences, ...[...candidatesById.keys()].sort()])]
         .map(studioId => candidatesById.get(studioId))

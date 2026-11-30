@@ -9,6 +9,7 @@
  * the weeks that moved (`worldPopulation.clockOffsetWeeks`) and never go back.
  */
 import type { WorldState } from '../types';
+import { rebasePastFilms } from './pastFilms';
 
 /* the names a date goes by, besides anything ending in AbsoluteWeek */
 const DATED_KEYS = new Set([
@@ -47,5 +48,7 @@ export const rebaseWorldForLegacy = <T extends WorldState | undefined>(world: T,
             joins: Object.fromEntries(Object.entries(people.joins || {}).map(([id, list]) => [id, list.map(join => ({ ...join, w: Math.max(0, join.w - offset) }))])),
         } } : {}),
         ...(population ? { worldPopulation: { ...population, clockOffsetWeeks: (population.clockOffsetWeeks || 0) + offset } } : {}),
+        /* the past films' weeks are written in their pages (pastFilms.ts) */
+        ...(moved.pastFilms ? { pastFilms: rebasePastFilms(moved.pastFilms, offset) } : {}),
     } as T;
 };

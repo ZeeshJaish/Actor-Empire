@@ -15,15 +15,21 @@
    purchase ledger compares save times instead), and a counter would add a write to every save; Phase 3's writer
    keeps one in its own head. */
 
-/** The format this build writes. */
+import { careerHasFormat2Content, getSaveWriterConfig } from './saveWriterConfig';
+
+/** The format this build writes with every format 2 writer off. Phase 2b (2026-11-19): a save holds format 2 while
+ *  a format 2 writer is on, or once its career carries a version 2 cinema receipt (formatGenerationForWrite). */
 export const SAVE_FORMAT_GENERATION = 1;
-/** The newest format this build reads. Week-speed Phase 2a, the reader release (2026-11-19): this build reads every
+/** The newest format this build reads. Week-speed Phase 3a (2026-11-23): 3 = the new save (services/saveV6), which
+ *  this build also writes (the saveV6 switch); the slot's marker says format 3, reader 3, so 1.0.29-1.0.31 builds
+ *  list such a slot, refuse to open it ("saved by a newer version") and never write to it.
+ *  Week-speed Phase 2a, the reader release (2026-11-19): this build reads every
  *  shape of format 2 while it still writes format 1. Format 2 = 2b's face table (saveFaceTable.ts), cinema receipt v2,
  *  transfer v2, and the cinema audience cells stored packed (debt plan v2, boxOffice/boxOfficeCellStorage.ts). The build
  *  that first writes any of them marks the slot format 2, reader 2, so this build still opens it. */
-export const SAVE_READER_GENERATION = 2;
+export const SAVE_READER_GENERATION = 3;
 /** The oldest reader generation that can open a slot of each format. */
-export const MIN_READER_FOR_FORMAT: Readonly<Record<number, number>> = { 1: 1, 2: 2 };
+export const MIN_READER_FOR_FORMAT: Readonly<Record<number, number>> = { 1: 1, 2: 2, 3: 3 };
 export const SLOT_FORMAT_SUFFIX = '__format';
 
 export interface SlotFormatMarker {
@@ -51,11 +57,19 @@ export const isSlotFormatMarker = (value: unknown): value is SlotFormatMarker =>
 export const thisBuildCanOpen = (marker: SlotFormatMarker | null): boolean =>
     !marker || Number(marker.minReaderGeneration) <= SAVE_READER_GENERATION;
 
-export const createSlotFormatMarker = (writtenBy: string): SlotFormatMarker => ({
+/** Phase 2b (2026-11-19): the format a save of this career written now holds. 2 while any format 2 writer is on (a
+ *  writer may pack only some saves, so the switch alone decides), or when the career already carries format 2
+ *  content, which stays after a writer is switched off; otherwise 1. */
+export const formatGenerationForWrite = (player: unknown): number => {
+    const writers = getSaveWriterConfig();
+    return writers.cinemaReceiptV2 || writers.faceTable || writers.cinemaCellPacking || careerHasFormat2Content(player) ? 2 : 1;
+};
+
+export const createSlotFormatMarker = (writtenBy: string, formatGeneration: number = SAVE_FORMAT_GENERATION): SlotFormatMarker => ({
     kind: 'ACTOR_EMPIRE_SLOT_FORMAT',
-    formatGeneration: SAVE_FORMAT_GENERATION,
+    formatGeneration,
     /* the oldest reader of what this build writes, not the newest format it can read */
-    minReaderGeneration: MIN_READER_FOR_FORMAT[SAVE_FORMAT_GENERATION],
+    minReaderGeneration: MIN_READER_FOR_FORMAT[formatGeneration] ?? formatGeneration,
     writtenBy,
     at: Date.now(),
 });

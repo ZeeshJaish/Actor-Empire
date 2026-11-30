@@ -506,7 +506,7 @@ export const settleWorldStreamingAudienceEntitlements = (player: Player, absolut
         const title = viewing.countries[transaction.countryId]?.titlePerformance
             .find(row => row.projectId === transaction.titleId);
         const expected = transaction.kind === 'RENTAL'
-            ? title?.revenue.rentalTransactions : title?.revenue.purchaseTransactions;
+            ? title?.revenue?.rentalTransactions : title?.revenue?.purchaseTransactions;
         if (!title || expected !== transactionTotals.get(JSON.stringify([
             transaction.countryId, transaction.titleId, transaction.kind,
         ]))) {

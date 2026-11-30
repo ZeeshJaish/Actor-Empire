@@ -5,6 +5,7 @@ import type {StreamingTitleAccessRoute} from '../streamingTitleAccess';
 import {createAiTitleAccessResolver} from './worldStreamingAiCatalogue';
 import {allocateStreamingStoreUnits} from './worldStreamingCommercialEconomy';
 import {streamingTitleFreshness, streamingTitleQuality} from './worldStreamingContentValue';
+import {createRoyaltyReceiptRollup, rollUpRoyaltyReceipts} from './royaltyReceiptRollup';
 
 type Receipts = NonNullable<WorldStreamingViewingState['royaltyReceipts']>;
 
@@ -26,7 +27,14 @@ export const attachStreamingRoyaltyReceipts = (
     player: Player, state: WorldStreamingViewingState, offers: WorldStreamingPlatformOffer[],
 ): WorldStreamingViewingState => {
     const week = state.lastProcessedAbsoluteWeek;
-    const receipts: Receipts = [];
+    /* Streaming bloat B1 (24 Nov 2026): each receipt is added to the rollup a save would make of the week's list
+       (royaltyReceiptRollup.ts), instead of building the list first: a 593-title service in 193 countries made 735,000
+       rows a week, about 1.5 GB at the week's peak, and everything that reads them totals them by contract
+       (calculateStreamingSignedRoyaltyAllocations). Every amount is still worked out row by row, as before. With
+       __AE_WEEK_MEMO_CHECK__ (the week tests) the full list is built as well, and its rollup must be the same. */
+    const rollup = createRoyaltyReceiptRollup();
+    const shadowReceipts: Receipts | null = (globalThis as {__AE_WEEK_MEMO_CHECK__?: boolean}).__AE_WEEK_MEMO_CHECK__ ? [] : null;
+    /* only the parts the rollup reads are passed (no receipt ID text, no row object); the full row is built for the check only */
     // Preserve source order, including zero-value rows: source ordinals form
     // part of the issued receipt IDs. Index only this immutable close's inputs.
     const sourcesByPlatform = indexPlatformCountries(state.royaltySourceReceipts || []);
@@ -189,9 +197,12 @@ export const attachStreamingRoyaltyReceipts = (
                 const allocations = allocateStreamingSubscriptionReceipts({weeklySubscriptionRevenueFullCurrency: planPools[planIndex] || 0, titles: signals});
                 for (const allocation of allocations) {
                     if (allocation.attributedSubscriptionRevenue <= 0) continue;
-                    if (keepsReceipt(allocation.contractId)) receipts.push({receiptId: JSON.stringify([week, offer.platformId, countryId, plan.planId, allocation.projectId, 'SUBSCRIPTION']),
-                        platformId: offer.platformId, countryId, projectId: allocation.projectId, contractId: allocation.contractId,
-                        planId: plan.planId, kind: 'SUBSCRIPTION', sourceKind: 'SUBSCRIPTION', grossReceipts: allocation.attributedSubscriptionRevenue});
+                    if (keepsReceipt(allocation.contractId)) {
+                        rollup.addParts(offer.platformId, allocation.contractId, 'SUBSCRIPTION', 'SUBSCRIPTION', allocation.projectId, allocation.attributedSubscriptionRevenue);
+                        shadowReceipts?.push({receiptId: JSON.stringify([week, offer.platformId, countryId, plan.planId, allocation.projectId, 'SUBSCRIPTION']),
+                            platformId: offer.platformId, countryId, projectId: allocation.projectId, contractId: allocation.contractId,
+                            planId: plan.planId, kind: 'SUBSCRIPTION', sourceKind: 'SUBSCRIPTION', grossReceipts: allocation.attributedSubscriptionRevenue});
+                    }
                     if (offer.isPlayer) {
                         titleMap.get(allocation.projectId)!.revenue.attributedSubscriptionRevenue += allocation.attributedSubscriptionRevenue;
                         const row = countryTitle(allocation.projectId);
@@ -214,7 +225,8 @@ export const attachStreamingRoyaltyReceipts = (
                     for (const titleIndex of kept) {
                         const position = positions[titleIndex];
                         if (!(amounts[titleIndex] > 0)) continue;
-                        receipts.push({receiptId: JSON.stringify([week, offer.platformId, countryId, 'NON_STORE', index, routeIndex, position.projectId]),
+                        rollup.addParts(offer.platformId, position.contractId, sourceKind, 'NON_STORE', position.projectId, amounts[titleIndex]);
+                        shadowReceipts?.push({receiptId: JSON.stringify([week, offer.platformId, countryId, 'NON_STORE', index, routeIndex, position.projectId]),
                             platformId: offer.platformId, countryId, projectId: position.projectId, contractId: position.contractId,
                             kind: 'NON_STORE', sourceKind, grossReceipts: amounts[titleIndex], ...(route.kind === 'SUBSCRIPTION' ? {planId: route.planId} : {})});
                     }
@@ -260,6 +272,16 @@ export const attachStreamingRoyaltyReceipts = (
     // still consume contribution weight, but do not need thousands of fake invoices.
     // Funding rows are transient clearing evidence; the routed result is retained.
     const {royaltySourceReceipts:_funding,...settledState}=state;
-    return {...settledState, royaltyReceipts: receipts.filter(row=>row.platformId==='PLAYER'
-        || !!row.contractId && signedContractIds.has(row.contractId))};
+    const kept = (row: Receipts[number]) => row.platformId==='PLAYER' || !!row.contractId && signedContractIds.has(row.contractId);
+    const royaltyReceipts = (rollup.rows() as Receipts).filter(kept);
+    if (shadowReceipts) {
+        const asBefore = rollUpRoyaltyReceipts({royaltyReceipts: shadowReceipts.filter(kept)}).royaltyReceipts || [];
+        const memoGlobals = globalThis as { __AE_WEEK_MEMO_CHANGES__?: Array<{ name: string; role: string; path: string }>; __AE_WEEK_MEMO_HITS__?: Record<string, number> };
+        memoGlobals.__AE_WEEK_MEMO_HITS__ = { ...(memoGlobals.__AE_WEEK_MEMO_HITS__ || {}), receiptsBuiltRolledUp: (memoGlobals.__AE_WEEK_MEMO_HITS__?.receiptsBuiltRolledUp || 0) + 1 };
+        if (JSON.stringify(asBefore) !== JSON.stringify(royaltyReceipts)) {
+            if (!memoGlobals.__AE_WEEK_MEMO_CHANGES__) memoGlobals.__AE_WEEK_MEMO_CHANGES__ = [];
+            memoGlobals.__AE_WEEK_MEMO_CHANGES__.push({ name: 'royaltyReceipts', role: 'built-rolled-up', path: String(week) });
+        }
+    }
+    return {...settledState, royaltyReceipts};
 };

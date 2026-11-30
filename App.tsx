@@ -5,6 +5,7 @@ import { runHardwareBack } from './services/hardwareBack';
 import { claimCreatorAction } from './services/creatorEconomy';
 import { acknowledgeStockControlNotice } from './services/stockControlNotices';
 import { isStockSaveRecoveryError } from './services/stockSaveCompatibility';
+import { IndexedDbOperationError } from './services/indexedDbResilience';
 import {applyCareerAuditionApplication,acceptCareerPartTimeJob} from './services/careerApplicationActions';
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
@@ -45,7 +46,7 @@ import { ScreenErrorBoundary } from './components/ScreenErrorBoundary';
 import type { NewCareerData } from './components/types';
 import { processGameWeek } from './services/gameLoop';
 import { generateAuditions, generatePartTimeJobs, rewardGenreExperience } from './services/roleLogic';
-import { generateWeeklyFeed, calculateInteraction, getGenderedAvatar } from './services/npcLogic';
+import { generateWeeklyFeed, calculateInteraction, getGenderedAvatar, NPC_DATABASE } from './services/npcLogic';
 import { getRandomAgents, getRandomManagers, getRandomTrainers, getRandomStylists, getRandomTherapists, getRandomPublicists, getRandomWellness, sanitizeTeamPools } from './services/teamLogic';
 import { createBusiness, normalizeStudioState } from './services/businessLogic';
 import { CheckCircle, Heart, ShieldAlert, AlertTriangle, PlayCircle, Skull, Briefcase, Baby, ChevronRight } from 'lucide-react';
@@ -68,9 +69,9 @@ import {
 } from './services/rewardedAdRecovery';
 import { clearEventReward, eventRewardKey, readEventReward } from './services/eventRewardAd';
 import { ensureTrackingPermission } from './services/trackingService';
-import { addPurchaseLedgerEntries, readPurchaseLedger, type PurchaseLedgerEntry } from './services/storage';
+import { addPurchaseLedgerEntries, readPurchaseLedger, type PurchaseLedgerEntry, isSavedGameDataInFlight, knownLiveWriteIdOf, loadStagedWeek, peekStagedWeek, promoteStagedWeek } from './services/storage';
 import { NewerSaveFormatError, slotFormatKey } from './services/saveFormatGuard';
-import { createDeferredSaveSlotSummary, createSaveSlotSummary, deleteVerifiedGameData, getGameSaveSummary, getVerifiedLiveSave, listGameDataKeys, loadVerifiedGameData, peekVerifiedPreviousCopy, recoverPreviousGameData, runInVerifiedSaveQueue, saveVerifiedGameData, setVerifiedLiveSave, writeGameSaveSummary, type SaveSlotSummary } from './services/storage';
+import { createDeferredSaveSlotSummary, createSaveSlotSummary, deleteVerifiedGameData, getGameSaveSummary, getVerifiedLiveSave, listGameDataKeys, loadVerifiedGameData, peekPreChangeMeta, peekPreV6Snapshot, recoverPreV6Snapshot, installV6Writer, peekVerifiedPreChangeCopy, peekVerifiedPreviousCopy, recoverPreChangeGameData, recoverPreviousGameData, runInVerifiedSaveQueue, saveVerifiedGameData, captureVerifiedSave, releaseVerifiedSaveCapture, setVerifiedLiveSave, writeGameSaveSummary, type SaveSlotSummary } from './services/storage';
 import { buildLegacyStudioInheritance, createBloodlineSnapshot, getAbsoluteWeek, getLegacyInheritancePreview, getRelationshipAge, inferStreamingStartWeekAbsolute, inheritActorSkills, LEGACY_MIN_PLAYABLE_AGE } from './services/legacyLogic';
 import { getStreamingEstate, handoffOwnedStreamingPlatformToHeir, type StreamingHandoffChoice } from './services/streamingLegacy';
 import { applyPremiumPurchase, getRequiredPremiumProductForAsset, hasNoAds, hasPremiumProduct, isNonConsumablePremiumProduct, PremiumProductId, restoreWeeklyEnergy, spendPlayerEnergy, syncEnergyDisplay, syncWeeklyEnergyForCommitments } from './services/premiumLogic';
@@ -91,7 +92,10 @@ import { markPortraitLoadDone, setIdleFacesPaused } from './services/npcAvatar';
 import { forgetSaveWriteRecord, readSaveWriteRecord } from './services/saveWriteLimits';
 import { getRecoveryFlaggedVersions, getSwitchLimit, isSwitchOn, startSessionSwitches } from './services/remoteSwitches';
 import { getRamClass, rememberNativeMemoryGiB } from './services/deviceMemoryClass';
-import { findFlaggedVersionOffer, isRecoveryOfferAnswered, offerForFailedLoad, pointFromCopy, rememberRecoveryOfferAnswered, weeksLostByRestoring, type RecoveryPoint, type RecoveryReason } from './services/recoveryList';
+import { setSaveWriterConfig } from './services/saveWriterConfig';
+import { createClientV6Writer } from './services/saveV6/clientWriter';
+import { setV6FailureListener } from './services/saveV6/client';
+import { compareAppVersions, findFlaggedVersionOffer, isRecoveryOfferAnswered, offerForFailedLoad, pointFromCopy, rememberRecoveryOfferAnswered, weeksLostByRestoring, type RecoveryPoint, type RecoveryReason } from './services/recoveryList';
 import { deliverDeveloperNotes } from './services/developerNotes';
 import { prepareExternalPlayerUpdateForUi, prepareProcessedWeekForUi, prepareTrustedMarketUpdateForUi } from './services/playerUiState';
 import { applyIndustryMediaCampaignParticipation } from './services/industryWorld';
@@ -115,7 +119,8 @@ import { PHASE_ONE_ENERGY_COSTS } from './services/energyCosts';
 import { detectDeviceGameLanguage, getPlayerLanguage, isSupportedGameLanguage, t } from './services/i18n';
 import { syncPlayerAfterWeek, type PostWeekSync } from './services/weekAhead/postWeekSync';
 import { createWeekAheadBrowserWorker, createWeekAheadClient, type WeekAheadClient, type WeekAheadTake, type WeekAheadWriteOutcome } from './services/weekAhead/weekAheadClient';
-import { applyNpcChanges } from './services/weekAhead/weekAheadEngine';
+import { applyNpcChanges, type WeekAheadResult } from './services/weekAhead/weekAheadEngine';
+import { isReopenWeek, reopenWeekVerdict, type ReopenWeekVerdict } from './services/weekAhead/reopenWeek';
 import { applyProjectPromotionAttribution } from './services/projectPromotionAttribution';
 import { quoteRealEstateSale } from './services/realEstateLogic';
 import {
@@ -196,6 +201,8 @@ const WHATS_NEW_STORAGE_KEY = 'actorEmpireSeenWhatsNewVersion';
 const PREMIUM_ENTITLEMENTS_STORAGE_KEY = 'actorEmpirePremiumEntitlements';
 const PREMIUM_SAVE_SLOT_IDS = [1, 2, 3] as const;
 const AUTOSAVE_DEBOUNCE_MS = 750;
+/** 25 Nov 2026: how long an autosave waits for a v6 save still being written before it goes ahead anyway. */
+const AUTOSAVE_WAIT_FOR_SAVE_MS = 20_000;
 /* 1.0.27 (2026-11-11, player report: "every button takes about 30 seconds"): on a big career and a slow phone one
    full save (integrity check, IndexedDB write, read-back check) holds the screen for many seconds, and a save
    started 0.75 s after every change, so a player tapping through a week met one save after another. Where this
@@ -263,8 +270,22 @@ const getDevicePhoneModel = (): string => {
 };
 /* Phase 1 (2026-11-17), telemetry v2: the phone's memory class. Crash fix (19 Nov 2026), item 1.9: getRamClass now
    comes from services/deviceMemoryClass.ts and reads the phone's real memory (the native total on Android). */
-/* Phase 1 (2026-11-17), plan item 8: this launch's switches, from what the previous launch read from Firebase. */
-startSessionSwitches({ ramClass: getRamClass(), version: APP_DISPLAY_VERSION });
+/* Phase 1 (2026-11-17), plan item 8: this launch's switches, from what the previous launch read from Firebase.
+   Phase 2b (2026-11-19): the format 2 writers among them are fixed for the session here (services/saveWriterConfig.ts). */
+{
+  const sessionSwitches = startSessionSwitches({ ramClass: getRamClass(), version: APP_DISPLAY_VERSION });
+  setSaveWriterConfig({
+    cinemaReceiptV2: sessionSwitches.cinemaReceiptV2,
+    /* only with the v6 save, whose worker makes it (26 Nov 2026; on the A/B save it would be main-thread time) */
+    faceTable: sessionSwitches.faceTable && sessionSwitches.saveV6,
+    cinemaCellPacking: sessionSwitches.cinemaCellPacking,
+    /* Phase 3a (2026-11-23): the new save, and its exit door (services/saveV6) */
+    saveV6: sessionSwitches.saveV6,
+    saveV6Exit: sessionSwitches.saveV6Exit,
+  });
+  /* Phase 3a: the main thread's v6 saves are written by the store worker (services/saveV6/client.ts) */
+  installV6Writer(createClientV6Writer());
+}
 /** Phase 1 (2026-11-17), telemetry v2: the game's stored data (both copies of every slot) as a size class. */
 const sizeBucketOf = (storageMb: number | null): string => storageMb === null ? 'unknown'
     : storageMb < 25 ? 'lt25' : storageMb < 75 ? '25_75' : storageMb < 150 ? '75_150' : '150p';
@@ -300,6 +321,17 @@ const readWeekAheadWanted = (slot: number | null): boolean => {
 };
 const rememberSlotWeekMs = (slot: number, weekMs: number) => {
     try { localStorage.setItem(WEEK_AHEAD_SLOT_KEY + slot, String(Math.round(weekMs))); } catch { /* optional */ }
+};
+/* Phase 5, 5-1a (28 Nov 2026): how long this device's Week Ahead worker took to prepare this slot's last week, for the tap
+   that comes while a week is still being prepared (weekAheadClient.ts tapDecision). It belongs to this phone, so it is not an
+   'actorEmpire' key (a save transfer copies those to other phones). */
+const WEEK_AHEAD_WORKER_MS_KEY = 'ae.weekAhead.workerWeekMs.';
+const rememberWorkerWeekMs = (slot: number, ms: number) => {
+    if (!(Number.isFinite(ms) && ms > 0)) return;
+    try { localStorage.setItem(WEEK_AHEAD_WORKER_MS_KEY + slot, String(Math.round(ms))); } catch { /* optional */ }
+};
+const readWorkerWeekMs = (slot: number): number | undefined => {
+    try { const ms = Number(localStorage.getItem(WEEK_AHEAD_WORKER_MS_KEY + slot)); return Number.isFinite(ms) && ms > 0 ? ms : undefined; } catch { return undefined; }
 };
 /* Phase 1 of the week-speed plan (2026-11-17): play time counted while nothing else changed, kept beside the save
    (see recordActivePlayTime). It belongs to the career and week it was written for, and a later full save that
@@ -874,6 +906,16 @@ export const App: React.FC = () => {
   const changeCountRef = useRef(0);
   const changeCountOfPlayerRef = useRef(new WeakMap<object, number>());
   const durableChangeCountRef = useRef<Record<number, number>>({});
+  /* Phase 3a (2026-11-23): a v6 commit that failed after its save had returned ('accepted': a week or an autosave).
+     The slot is no longer known durable, so the next hide or autosave writes the career again; it is reported. */
+  useEffect(() => {
+    setV6FailureListener((slotKey, error) => {
+      const slot = Number(/_(\d+)$/.exec(slotKey)?.[1]);
+      if (Number.isFinite(slot)) durableChangeCountRef.current[slot] = -1;
+      recordNonFatal(error, 'v6_commit_failed', { key: slotKey });
+    });
+    return () => setV6FailureListener(null);
+  }, []);
   /** Phase 1 (2026-11-17): per slot, the saves being written now and the highest change number they carry. While
    *  one carries every change, a hide or a memory warning needs no second save (one save at a time at a hide). */
   const savingChangeCountRef = useRef<Record<number, { saves: number; carried: number }>>({});
@@ -892,6 +934,11 @@ export const App: React.FC = () => {
    *  repaired, or the repair already saved). If the hydration on entering PLAYING then changes nothing either, the
    *  open counts as saved: no full save just for opening a career. */
   const openedCleanRef = useRef<{ slot: number; player: Player } | null>(null);
+  /** Phase 5, 5-1b (28 Nov 2026): a clean open of this session (nothing in the career changed by opening it): its slot, the
+   *  change number after it and the live commit it opened from. The first tap after it may take the week written ahead
+   *  before the app closed (tryReopenWeek). Used once. */
+  const reopenOpenRef = useRef<{ slot: number; changeCount: number; liveWriteId: string | null } | null>(null);
+  const reopenOpenWhyRef = useRef<'CLEAN' | 'NOT_CHECKED' | 'MADE_NEW'>('NOT_CHECKED');
   /** Phase 1 (2026-11-17), telemetry v2: the player's actions since the last week appeared, split by WORLD_FACT_KEYS. */
   const actionsSinceWeekRef = useRef({ world: 0, other: 0 });
   const setPlayer = useCallback((next: React.SetStateAction<Player>, options?: { playTimeOnly?: boolean }) => {
@@ -1098,6 +1145,9 @@ export const App: React.FC = () => {
   const weekAheadRef = useRef<WeekAheadClient | null>(null);
   const weekAheadFocusRef = useRef(false);
   const [weekAheadOn, setWeekAheadOn] = useState(false);
+  /* Phase 5, 5-1a: a worker stopped at a tap is started again after that week (a new client) */
+  const [weekAheadRun, setWeekAheadRun] = useState(0);
+  const weekAheadRestartRef = useRef(false);
   const rewardAdGrantInFlightRef = useRef<Set<string>>(new Set());
   /* 2026-11-12 (F9): a session that ended while the game was open (a memory kill) is reported once on
      the next start, with its last screen, save time and memory (services/sessionBreadcrumb.ts) */
@@ -1469,12 +1519,24 @@ export const App: React.FC = () => {
               save_slot: slot,
           });
       }
+      /* Phase 3a fix (2026-11-24, Redmi with a player's career): the career goes to the save's writer now, still in the
+         tick its manifest was made (nothing above waits). The write below can wait for its turn (the save queue, iOS's
+         background task) and a screen can change part of the career in place meanwhile; a v6 commit then stored a career
+         its manifest did not describe, and the next open refused it. With the capture it writes this exact copy. (An A/B
+         write reads its stored copy back and checks it, and needs none: captureVerifiedSave gives null.) */
+      const capture = options.preparedWeek?.alreadyWritten ? null : captureVerifiedSave(`actorEmpireSave_${slot}`, playerToSave, prepared.manifest);
       try {
           if (!options.preparedWeek?.alreadyWritten) {
               await trackSlotWrite(slot, nextPlayer, options.weekDiagnostic ? 'week' : options.saveKind || 'other', async () => {
                   await saveVerifiedGameData(`actorEmpireSave_${slot}`, playerToSave, prepared.manifest, {
                       retainPrevious: prepared.retainPrevious,
                       needsRecoveryCheckpoint: prepared.needsRecoveryCheckpoint,
+                      /* Phase 3a (2026-11-23): on a v6 slot the week and the autosave return once the store worker has
+                         the career (it writes and checks it off the main thread); every other save waits until it is
+                         durable (purchases, a hide, a manual save, a recovery). A late failure is reported by the
+                         store worker's client (setV6FailureListener below), and the next save writes the career again. */
+                      settle: options.weekDiagnostic || options.saveKind === 'autosave' ? 'accepted' : 'durable',
+                      ...(capture ? { capture } : {}),
                   });
               });
           }
@@ -1498,6 +1560,9 @@ export const App: React.FC = () => {
               tone: 'warning',
           });
           return nextPlayer;
+      } finally {
+          /* a capture the write did not take is let go (a no-op once a commit took it) */
+          if (capture) releaseVerifiedSaveCapture(capture);
       }
       /* Phase 1 (2026-11-17): this slot is now durable up to the change number this player carried. */
       const carriedChangeCount = changeCountOfPlayerRef.current.get(nextPlayer);
@@ -1996,6 +2061,11 @@ export const App: React.FC = () => {
             const indexedDbKeys = new Set(await listGameDataKeys());
             for (let i = 1; i <= 3; i++) {
                 const saveKey = `actorEmpireSave_${i}`;
+                /* Phase 3a (2026-11-23): a career started on the new save has no A/B key, only its v6 heads. */
+                if (!indexedDbKeys.has(saveKey) && (indexedDbKeys.has(`v6:${saveKey}:head:A`) || indexedDbKeys.has(`v6:${saveKey}:head:B`))) {
+                    summaries[i] = getGameSaveSummary(saveKey) || createDeferredSaveSlotSummary(saveKey, 'indexeddb');
+                    continue;
+                }
                 if (!indexedDbKeys.has(saveKey)) {
                     /* Phase 1 (2026-11-17), the format guard: a slot a newer version wrote in a format this build
                        cannot read may hold no A/B copy; its marker still lists it, so no new career lands on it. */
@@ -2228,9 +2298,22 @@ export const App: React.FC = () => {
     const saveKey = `actorEmpireSave_${currentSlot}`;
     const client = createWeekAheadClient(
       createWeekAheadBrowserWorker,
-      (event, detail) => addBreadcrumb(event, detail || {}),
+      (event, detail) => {
+        addBreadcrumb(event, detail || {});
+        // Phase 5, 5-1a: the worker's own time for this slot's week, for a later tap that finds a week still being prepared
+        if (event === 'week_ahead_prepared') rememberWorkerWeekMs(currentSlot, Number(detail?.ms));
+      },
       // The prepared week is written ahead on top of the live copy this session verified (none: written on the tap).
-      () => { const live = getVerifiedLiveSave(saveKey); return live ? { key: saveKey, live } : null; },
+      /* Phase 5, 5-1b: `reopen` when the career it was made from is exactly that live copy: the newest change of the career,
+         carried by this slot's durable save, with no save of the slot in flight (so the verified live copy is that save). */
+      basis => {
+        const live = getVerifiedLiveSave(saveKey);
+        if (!live) return null;
+        const basisCount = changeCountOfPlayerRef.current.get(basis);
+        const reopen = isSwitchOn('reopenWeek') && basisCount !== undefined && basisCount === changeCountRef.current
+          && isSlotDurable(currentSlot) && !isSavedGameDataInFlight(saveKey) && knownLiveWriteIdOf(saveKey) !== null;
+        return { key: saveKey, live, ...(reopen ? { reopen: true } : {}) };
+      },
     );
     weekAheadRef.current = client;
     noteSessionDetail({ weekAhead: 'on', slot: currentSlot });
@@ -2243,7 +2326,7 @@ export const App: React.FC = () => {
       noteSessionDetail({ weekAhead: 'off' });
       notePageWeekAhead('off');
     };
-  }, [weekAheadOn, gameStatus, currentSlot]);
+  }, [weekAheadOn, gameStatus, currentSlot, weekAheadRun]);
   useEffect(() => {
     if (!weekProcessingLockRef.current) weekAheadRef.current?.noteCareer(player);
   }, [player]);
@@ -2288,7 +2371,15 @@ export const App: React.FC = () => {
     }
     const autosaveDelay = getAutosaveDelayMs(lastAutosaveMsRef.current, changedAt - firstUnsavedChangeAtRef.current);
 
-    autosaveTimerRef.current = window.setTimeout(() => {
+    /* 25 Nov 2026 (v6-memory/FINDINGS.md): an autosave never starts while a v6 save of this slot is still being written
+       (it would hand the save worker a second copy of the career next to the one being written). It waits its turn, up to
+       AUTOSAVE_WAIT_FOR_SAVE_MS, then goes ahead; a change meanwhile restarts it (the cleanup above clears this timer). */
+    const autosaveDueAt = Date.now() + autosaveDelay;
+    const runAutosave = () => {
+        if (isSavedGameDataInFlight(`actorEmpireSave_${currentSlot}`) && Date.now() - autosaveDueAt < AUTOSAVE_WAIT_FOR_SAVE_MS) {
+            autosaveTimerRef.current = window.setTimeout(runAutosave, 250);
+            return;
+        }
         autosaveDueRef.current = false;
         firstUnsavedChangeAtRef.current = null;
         setSaveSlots(prev => ({ ...prev, [currentSlot]: player }));
@@ -2301,7 +2392,8 @@ export const App: React.FC = () => {
             noteSessionLive({ lastSaveMs: Math.round(lastAutosaveMsRef.current), week: `${player.age}:${player.currentWeek}` });
         });
         autosaveTimerRef.current = null;
-    }, autosaveDelay);
+    };
+    autosaveTimerRef.current = window.setTimeout(runAutosave, autosaveDelay);
 
     return () => {
         if (autosaveTimerRef.current) {
@@ -2490,6 +2582,29 @@ export const App: React.FC = () => {
                 // Phase 1 (2026-11-17), the format guard: never opened (or written) by this build.
                 if (verifiedLoad.status === 'NEWER_FORMAT') throw new NewerSaveFormatError(storageKey);
                 if (verifiedLoad.status === 'UNRECOVERABLE') {
+                    /* Week-speed Phase 2b (2026-11-22): both A/B copies failed. The copy kept just before this slot's first
+                       format 2 save (services/saveGenerations.ts getPreChangeKeys) is offered when there is one. */
+                    /* Phase 3a (2026-11-23): on a v6 slot, its A/B copies from before the move (the pre-v6 snapshot) come first. */
+                    const preV6 = await peekPreV6Snapshot(storageKey).catch(() => null);
+                    const preChange = preV6 ?? await peekVerifiedPreChangeCopy(storageKey).catch(() => null);
+                    const preKind = preV6 ? 'PRE_V6' as const : 'PRE_CHANGE' as const;
+                    if (preChange) {
+                        noteStoreReviewTrouble('save_recovery');
+                        const offer = offerForFailedLoad(pointFromCopy(preChange, preKind));
+                        trackGameEvent('save_recovery_offered', { reason: offer.reason, save_slot: slot, point: preKind });
+                        setPendingSaveRecovery({
+                            slot,
+                            storageKey,
+                            previous: preChange.player,
+                            violations: verifiedLoad.violations,
+                            reason: offer.reason,
+                            points: offer.points,
+                            careerId: String(preChange.player.id || ''),
+                            lastShown: readLastWeekShown(slot),
+                        });
+                        setCurrentSlot(null);
+                        return;
+                    }
                     throw new Error('This career and its recovery generation could not be verified. Import a signed backup before deleting anything.');
                 }
                 if (verifiedLoad.status === 'MISSING') throw new Error(`Save slot ${slot} could not be loaded.`);
@@ -2512,13 +2627,29 @@ export const App: React.FC = () => {
                findFlaggedVersionOffer offers nothing otherwise, so the outcome is the same. */
             if (openedAppVersion && openedCareerId && flaggedVersions.includes(openedAppVersion)
                 && !isRecoveryOfferAnswered(slot, openedCareerId, openedAppVersion)) {
-                const backupCopy = await peekVerifiedPreviousCopy(storageKey).catch(() => null);
-                const offer = findFlaggedVersionOffer({
+                let backupCopy = await peekVerifiedPreviousCopy(storageKey).catch(() => null);
+                let offer = findFlaggedVersionOffer({
                     flagged: flaggedVersions,
                     currentAppVersion: openedAppVersion,
                     backup: backupCopy ? pointFromCopy(backupCopy) : null,
                     answered: version => isRecoveryOfferAnswered(slot, openedCareerId, version),
                 });
+                /* Week-speed Phase 2b (2026-11-22): when the backup was written by the flagged version too, the copy kept
+                   before the slot's first format 2 save is offered if an older version wrote it. Its meta (a few bytes)
+                   decides first, so the whole copy is read only when it will be offered. */
+                if (!offer) {
+                    const preChangeMeta = await peekPreChangeMeta(storageKey).catch(() => null);
+                    if (preChangeMeta?.appVersion && compareAppVersions(preChangeMeta.appVersion, openedAppVersion) < 0) {
+                        const preChange = await peekVerifiedPreChangeCopy(storageKey).catch(() => null);
+                        offer = preChange ? findFlaggedVersionOffer({
+                            flagged: flaggedVersions,
+                            currentAppVersion: openedAppVersion,
+                            backup: pointFromCopy(preChange, 'PRE_CHANGE'),
+                            answered: version => isRecoveryOfferAnswered(slot, openedCareerId, version),
+                        }) : null;
+                        if (offer && preChange) backupCopy = preChange;
+                    }
+                }
                 if (offer && backupCopy) {
                     noteStoreReviewTrouble('save_recovery');
                     trackGameEvent('save_recovery_offered', { reason: offer.reason, save_slot: slot, flagged_version: offer.flaggedVersion });
@@ -2613,12 +2744,18 @@ export const App: React.FC = () => {
                 : '';
             recordNonFatal(error, 'selected_save_load_failed', { save_slot: slot, ...(stockIssues ? { stock_issues: stockIssues } : {}) });
             setCurrentSlot(null);
+            /* 24 Nov 2026 (iPhone players: "The device storage operation failed. (open Actor Empire saves)"): when the phone's
+               save storage itself did not answer, even after the retries in storage.ts, say what that means and what helps */
+            const storageDidNotAnswer = (error instanceof IndexedDbOperationError && error.operation === 'open Actor Empire saves')
+                || (error instanceof Error && error.message.includes('(open Actor Empire saves)'));
             setToastMessage({
                 title: 'Save Could Not Open',
-                subtext: (error instanceof Error
-                    ? error.message
-                    : 'Your save was left untouched. Please try opening this slot again.')
-                    + (stockIssues ? ` (${stockIssues}). Nothing was changed. Use Send to developer on this slot so we can repair it.` : ''),
+                subtext: storageDidNotAnswer
+                    ? 'The phone\'s save storage did not answer, so nothing was opened or changed. Your career is safe: close the game completely and open it again. If it keeps happening, free up some space on the phone.'
+                    : (error instanceof Error
+                        ? error.message
+                        : 'Your save was left untouched. Please try opening this slot again.')
+                        + (stockIssues ? ` (${stockIssues}). Nothing was changed. Use Send to developer on this slot so we can repair it.` : ''),
             });
             return;
         } finally {
@@ -2657,8 +2794,10 @@ export const App: React.FC = () => {
     const weeksLost = point ? weeksLostByRestoring(point, recovery.lastShown, recovery.careerId) : 0;
     setIsRecoveringSave(true);
     try {
-        // Phase 2a: the A/B store's one backup copy is the only point today; later points restore through their own entry.
-        await recoverPreviousGameData(recovery.storageKey);
+        // Phase 2a: the A/B store's backup copy. Phase 2b (2026-11-22): the pre-change copy restores through its own entry.
+        if (point?.kind === 'PRE_V6') await recoverPreV6Snapshot(recovery.storageKey);
+        else if (point?.kind === 'PRE_CHANGE') await recoverPreChangeGameData(recovery.storageKey);
+        else await recoverPreviousGameData(recovery.storageKey);
         /* Phase 2a: the player chose to give those weeks up, so the last week shown is now the restored copy's week
            (later prompts and the lost-week count then start from it). */
         writeLastWeekShown(recovery.slot, recovery.previous);
@@ -2847,6 +2986,8 @@ export const App: React.FC = () => {
       const opened = openedCleanRef.current;
       openedCleanRef.current = null;
       let cleanAfterOpen = false;
+      /* Phase 5, 5-1b: why an open was or was not clean, for the first tap's note (tryReopenWeek) */
+      let openWhy: 'CLEAN' | 'NOT_CHECKED' | 'MADE_NEW' = 'NOT_CHECKED';
       setPlayer(prev => {
           const skipMigration = skipNextPlayingMigrationRef.current;
           skipNextPlayingMigrationRef.current = false;
@@ -3164,6 +3305,7 @@ export const App: React.FC = () => {
               }
               delete safePlayer.business;
           }
+          openWhy = !checkOpen ? 'NOT_CHECKED' : madeNew ? 'MADE_NEW' : 'CLEAN';
           if (checkOpen && !madeNew) {
               cleanAfterOpen = true;
               markQuietPlayerUpdate(safePlayer);
@@ -3171,6 +3313,11 @@ export const App: React.FC = () => {
           return safePlayer;
       });
       actionsSinceWeekRef.current = { world: 0, other: 0 };
+      // Phase 5, 5-1b: only a clean open can take the week written ahead before the app closed
+      reopenOpenRef.current = cleanAfterOpen && currentSlot
+          ? { slot: currentSlot, changeCount: changeCountRef.current, liveWriteId: knownLiveWriteIdOf(`actorEmpireSave_${currentSlot}`) }
+          : null;
+      reopenOpenWhyRef.current = openWhy;
       if (cleanAfterOpen && currentSlot) {
           durableChangeCountRef.current[currentSlot] = changeCountRef.current;
           // the render that showed the career already asked for an autosave; it has nothing to save
@@ -3208,6 +3355,93 @@ export const App: React.FC = () => {
       // Lag round (2026-11-09): a UI-memory change (a room visited) keeps its quiet mark.
       if (isQuietPlayerUpdate(updatedPlayer)) markQuietPlayerUpdate(prepared);
       setPlayer(prepared);
+  };
+
+  /* Phase 5, 5-1b (28 Nov 2026): the first tap after a clean open takes the week Week Ahead wrote ahead before the app closed,
+     when reopenWeekVerdict says it may (services/weekAhead/reopenWeek.ts). The worker is stopped first (it may hold a copy
+     of the career, preparing this very week) and starts again after the week. The week is read and checked as an open
+     would check it (every record, then the career against its manifest), made live on top of the commit the career opened
+     from (a head flip in the save worker, after any save of the slot already handed over), and handed back as a taken
+     week: its popups, ad break, analytics events and non-fatals came with it. Anything not right: null, and the week
+     plays as before. The steps' times go to window.__aeReopenWeekLog (numbers only) for the phone tests. */
+  /** Phase 5, 5-1b: the first tap's 5-1b steps, numbers and verdicts only, for the phone tests (window.__aeReopenWeekLog). */
+  const noteReopenWeek = (entry: Record<string, unknown>, startedAt: number) => {
+      try {
+          const kept = ((globalThis as Record<string, unknown>).__aeReopenWeekLog as unknown[] | undefined) ?? [];
+          kept.push({ at: Date.now(), ...entry, totalMs: Math.round(performance.now() - startedAt) });
+          (globalThis as Record<string, unknown>).__aeReopenWeekLog = kept.slice(-20);
+      } catch { /* numbers for the tests only */ }
+  };
+  const tryReopenWeek = async (
+      player: Player,
+      key: string,
+      opened: { slot: number; changeCount: number; liveWriteId: string | null },
+      weekAhead: WeekAheadClient | null,
+      firstWeekOfOpen: boolean,
+  ): Promise<{ take: WeekAheadTake; written: WeekAheadWriteOutcome } | null> => {
+      const started = performance.now();
+      const note = (entry: Record<string, unknown>) => noteReopenWeek(entry, started);
+      let verdict: ReopenWeekVerdict | 'GONE' | 'ERROR' = 'OFF';
+      try {
+          if (!currentSlot) return null;
+          const on = isSwitchOn('reopenWeek') && readWeekAheadWanted(currentSlot);
+          // (an open that knew no v6 live commit, an A/B slot among them, cannot use one: nothing is read then)
+          const staged = on && opened.liveWriteId ? await peekStagedWeek(key) : null;
+          verdict = reopenWeekVerdict({
+              on, firstWeekOfOpen, slot: currentSlot, openedClean: opened,
+              changeCount: changeCountRef.current, knownLiveWriteId: knownLiveWriteIdOf(key),
+              staged: staged ? { ...staged, absoluteWeek: getAbsoluteWeek(staged.age, staged.week) } : null,
+              career: { id: String(player.id ?? ''), absoluteWeek: getAbsoluteWeek(player.age, player.currentWeek) },
+              appVersion: APP_DISPLAY_VERSION,
+          });
+          if (verdict !== 'OK' || !staged || !isReopenWeek(staged.stagedWeek)) {
+              note({ used: false, verdict });
+              if (staged) addBreadcrumb('reopen_week:not_used', { verdict });
+              return null;
+          }
+          const week = staged.stagedWeek;
+          if (weekAhead) {
+              weekAhead.stopForStoredWeek();
+              if (weekAhead.restartable()) weekAheadRestartRef.current = true;
+          }
+          const loaded = await loadStagedWeek(key, staged.writeId);
+          if (!loaded || String(loaded.player.id ?? '') !== String(player.id ?? '') || loaded.manifest.digest !== staged.digest) {
+              verdict = 'GONE';
+              note({ used: false, verdict });
+              return null;
+          }
+          const promoteStarted = performance.now();
+          const committed = await withNativeBackgroundTask(() => promoteStagedWeek(key, staged.writeId, staged.digest, getVerifiedLiveSave(key)));
+          const promoteMs = Math.round(performance.now() - promoteStarted);
+          // the play time on screen is carried, as a taken week carries it (not part of the signed projection)
+          const weekPlayer = loaded.player.totalPlayTimeMs !== player.totalPlayTimeMs ? { ...loaded.player, totalPlayTimeMs: player.totalPlayTimeMs } : loaded.player;
+          const result: WeekAheadResult = {
+              player: weekPlayer,
+              manifest: loaded.manifest,
+              retainPrevious: week.retainPrevious,
+              needsRecoveryCheckpoint: loaded.needsRecoveryCheckpoint,
+              triggerAd: week.triggerAd,
+              shouldTriggerBabyQa: false,
+              babyNamingDue: week.babyNamingDue,
+              medicalPromptToShow: week.medicalPromptToShow,
+              // the NPC list is made again at every start of the app and is not saved: it stays the fresh one (reopenWeek.ts)
+              npcChanges: [],
+              npcLength: NPC_DATABASE.length,
+              nonFatals: week.nonFatals,
+              gameEvents: week.gameEvents,
+              stages: [],
+              timings: week.timings,
+          };
+          const totalMs = Math.round(performance.now() - started);
+          note({ used: true, verdict, loadMs: loaded.ms.load, verifyMs: loaded.ms.verify, promoteMs, preparedMs: week.timings?.totalMs ?? null });
+          addBreadcrumb('reopen_week:used', { load_ms: loaded.ms.load, verify_ms: loaded.ms.verify, promote_ms: promoteMs, total_ms: totalMs });
+          return { take: { result, waitedMs: totalMs, written: null }, written: { ok: true, committed, ms: promoteMs, promoted: true } };
+      } catch (error) {
+          verdict = 'ERROR';
+          note({ used: false, verdict, message: error instanceof Error ? error.name : 'Error' });
+          recordNonFatal(error, 'reopen_week_failed', { save_slot: currentSlot });
+          return null;
+      }
   };
 
   const commitProcessedWeekPlayer = (processedPlayer: Player): Player => {
@@ -3439,7 +3673,21 @@ export const App: React.FC = () => {
         let aheadWritten: WeekAheadWriteOutcome | null = null;
         // Phase 1 (2026-11-17), telemetry v2: was the week already prepared when the player tapped?
         const aheadPreparedAtTap = weekAhead ? weekAhead.state().prepared : false;
-        if (weekAhead && currentSlot) {
+        /* Phase 5, 5-1b: the first tap after a clean open may take the week written ahead before the app closed (a week the
+           worker of this session has ready already is taken the usual way: it costs less). */
+        const reopenOpen = reopenOpenRef.current;
+        reopenOpenRef.current = null;
+        let reopenUsed = false;
+        if (currentSlot && reopenOpen && !aheadPreparedAtTap) {
+            activeWeekStageRef.current = 'reopen_week_take';
+            markWeekProcessingStage('reopen_week_take', player, { run_id: weekRunId, screen: activePageName, save_slot: currentSlot });
+            const reopened = await tryReopenWeek(player, weekSaveKey, reopenOpen, weekAhead, readingMs === null);
+            if (reopened) { aheadTaken = reopened.take; aheadWritten = reopened.written; reopenUsed = true; }
+        } else if (readingMs === null) {
+            // the first week since the open, and 5-1b was not tried: why (a worker week ready now is taken the usual way)
+            noteReopenWeek({ used: false, verdict: !reopenOpen ? `NOT_CLEAN_OPEN_${reopenOpenWhyRef.current}` : aheadPreparedAtTap ? 'WORKER_READY' : 'NO_SLOT' }, performance.now());
+        }
+        if (!reopenUsed && weekAhead && currentSlot) {
             activeWeekStageRef.current = 'week_ahead_take';
             markWeekProcessingStage('week_ahead_take', player, {
                 run_id: weekRunId,
@@ -3455,7 +3703,10 @@ export const App: React.FC = () => {
                 const takeTimeoutMs = Number.isFinite(slotWeekMs) && slotWeekMs > 0
                     ? Math.min(WEEK_AHEAD_TAKE_TIMEOUT_MS, Math.round(slotWeekMs) + 500)
                     : WEEK_AHEAD_TAKE_TIMEOUT_MS;
-                const taken = await weekAhead.take(player, takeTimeoutMs, { key: weekSaveKey, live: getVerifiedLiveSave(weekSaveKey) });
+                const taken = await weekAhead.take(player, takeTimeoutMs, { key: weekSaveKey, live: getVerifiedLiveSave(weekSaveKey) },
+                    // Phase 5, 5-1a: what this device takes for this slot's week, on the main thread and in the worker
+                    { mainWeekMs: Number.isFinite(slotWeekMs) && slotWeekMs > 0 ? slotWeekMs : undefined, workerWeekMs: readWorkerWeekMs(currentSlot) });
+                if (!taken && weekAhead.restartable()) weekAheadRestartRef.current = true;
                 if (taken?.written) aheadWritten = await taken.written;
                 return taken;
             }));
@@ -3593,7 +3844,7 @@ export const App: React.FC = () => {
                 actions_world: actionsAtTap.world,
                 actions_other: actionsAtTap.other,
             }, {
-                path: readingMs === null ? 'first_week' : !weekAhead ? 'main' : takenWeek ? (aheadPreparedAtTap ? 'ahead_hit' : 'ahead_wait') : 'ahead_miss',
+                path: reopenUsed ? 'reopen_week' : readingMs === null ? 'first_week' : !weekAhead ? 'main' : takenWeek ? (aheadPreparedAtTap ? 'ahead_hit' : 'ahead_wait') : 'ahead_miss',
                 size_bucket: sizeBucketOf(storageMbRef.current),
                 ram_class: getRamClass(),
                 ad: triggerAd ? 1 : 0,
@@ -3748,6 +3999,8 @@ export const App: React.FC = () => {
       activeWeekRunIdRef.current = null;
       activeWeekStageRef.current = 'idle';
       weekProcessingLockRef.current = false;
+      // Phase 5, 5-1a: a worker stopped at this week's tap starts again now that the week is done
+      if (weekAheadRestartRef.current) { weekAheadRestartRef.current = false; setWeekAheadRun(run => run + 1); }
       notePageWeekStage(null);
       weekTapGuardRef.current = false;
       setIsProcessing(false);

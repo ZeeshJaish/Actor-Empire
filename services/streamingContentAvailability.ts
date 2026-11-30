@@ -7,7 +7,7 @@ import { resolveStreamingRightsCompatibility } from './streamingRightsCompatibil
 import { normalizeStreamingDayOneMarketIds } from './streamingDayOneMarkets';
 import { projectStreamingCommercialOffers } from './streamingCommercialOffers';
 import { normalizeStreamingRightsAccessGrant } from './streamingRightsAccessGrant';
-import { evaluateStreamingTitleRoute, evaluateStreamingTitlePlayback, type StreamingTitleAccessDecision, type StreamingTitleAccessRoute, type StreamingViewerProof } from './streamingTitleAccess';
+import { evaluateStreamingTitleRoute, evaluateStreamingTitlePlayback, type StreamingTitleAccessDecision, type StreamingTitleAccessInput, type StreamingTitleAccessRoute, type StreamingViewerProof } from './streamingTitleAccess';
 import { createStreamingProductionReadIndex, resolveStreamingProductionReadiness } from './streamingProductionReadiness';
 import { reuseStreamingPresentationSource } from './streamingPresentationInputs';
 
@@ -164,6 +164,95 @@ const prepareTitleRouteContext = (
 };
 
 /** Adapts existing canonical/buyer-local title positions to the shared C2 rule. */
+/* Streaming bloat B3 (24 Nov 2026): a big service asks this for every title × country × route each week (690,000
+   times on a 593-title service in 193 countries), and each ask sorted the title's positions with a countryIds.includes
+   of up to ~200 countries per comparison (21% of the week), then asked the rights check about every position. The sort
+   only moves the positions that cover the country in front, keeping each group's order (a stable sort on one yes/no
+   key), and the rights check never allows a position that does not cover the country (MARKET_INACTIVE or
+   TERRITORY_DENIED, streamingTitleAccess.ts), so the answer is always: the first covering position that is allowed,
+   else the first position's denial. For a prepared title (one per title a week) each position's countries are put in
+   a Set once, the covering positions are asked in their order, and a position that does not cover the country is
+   asked only when it is the first one (no covering position at all): the same answer, without the sort and without
+   the asks whose answer is never used. A title whose positions are not all well-formed, and a viewer proof (box office
+   playback), keep the old way exactly. With __AE_STREAMING_ROUTE_CHECK__ (the week tests) every week answer is also
+   worked out the old way, and a different answer throws (createPlayerStreamingTitleRouteWeek). */
+type RoutePosition = { territory: string; countryIds: string[] };
+const positionsSortedAsBefore = <P extends RoutePosition>(positions: P[], countryId: string): P[] => positions
+    .sort((left, right) => (
+        Number(right.territory === 'GLOBAL' || right.countryIds.includes(countryId))
+        - Number(left.territory === 'GLOBAL' || left.countryIds.includes(countryId))
+    ));
+const titlePositionPlans = new WeakMap<object, { global: boolean[]; countries: Array<ReadonlySet<string> | null> } | null>();
+const positionPlanOf = (title: { licensedPositions: RoutePosition[] }) => {
+    if (titlePositionPlans.has(title)) return titlePositionPlans.get(title)!;
+    let plan: { global: boolean[]; countries: Array<ReadonlySet<string> | null> } | null = { global: [], countries: [] };
+    for (const position of title.licensedPositions) {
+        const global = position.territory === 'GLOBAL';
+        if (!global && !Array.isArray(position.countryIds)) { plan = null; break; }
+        plan.global.push(global);
+        plan.countries.push(global ? null : new Set(position.countryIds));
+    }
+    titlePositionPlans.set(title, plan);
+    return plan;
+};
+/* Phase 4 (27 Nov 2026), S2's one lever (ae marketing/performance/2026-11-27-s2/README.md). A big service asks the route
+   question about every title x country x route several times a week (4.25 million asks on a 600-title service in 194
+   countries), but a prepared title's answer depends only on the title's own facts (its positions, ready and release
+   weeks), the offer, the route, whether the market is active, whether the owned position can be used there, and which
+   licensed positions cover the country: the rights check reads the country for nothing else (TERRITORY_DENIED,
+   streamingTitleAccess.ts), and a decision holds no country. So a prepared title keeps, per offer, one answer per class
+   (about 13,800 a week on that service): each country is mapped once to its cover mask, and an answer worked out once
+   is handed out again. Nothing changes a decision after it is returned, so one can be shared. Same answers, so the same
+   game (S2: every week's career hash equal on 5 careers). With __AE_STREAMING_ROUTE_CHECK__ (the week tests) every
+   answer handed out again is also worked out afresh, and a different answer throws
+   (__AE_STREAMING_ROUTE_CLASS_CHECKED__ counts them). */
+type RouteAnswerClasses = {
+    check: boolean;
+    decisions: Array<StreamingTitleAccessDecision | undefined>;
+    maskOfCountry: Map<string, number>;
+    maskIds: Map<string, number>;
+    planRoutes: Map<string, number>;
+};
+type RouteClassCheckGlobals = { __AE_STREAMING_ROUTE_CHECK__?: boolean; __AE_STREAMING_ROUTE_CLASS_CHECKED__?: number };
+const routeAnswerClasses = new WeakMap<object, WeakMap<object, RouteAnswerClasses>>();
+/** Route slots per class: AD_SUPPORTED, RENTAL, PURCHASE, then one per subscription plan; more plans are not kept. */
+const ROUTE_SLOTS = 32;
+const routeAnswerClassesOf = (title: object, offer: object): RouteAnswerClasses => {
+    let byOffer = routeAnswerClasses.get(title);
+    if (!byOffer) { byOffer = new WeakMap(); routeAnswerClasses.set(title, byOffer); }
+    let classes = byOffer.get(offer);
+    if (!classes) {
+        classes = { check: Boolean((globalThis as RouteClassCheckGlobals).__AE_STREAMING_ROUTE_CHECK__),
+            decisions: [], maskOfCountry: new Map(), maskIds: new Map(), planRoutes: new Map() };
+        byOffer.set(offer, classes);
+    }
+    return classes;
+};
+const routeAnswerSlot = (
+    classes: RouteAnswerClasses,
+    plan: { global: boolean[]; countries: Array<ReadonlySet<string> | null> },
+    countryId: string,
+    marketActive: boolean,
+    ownedUsable: boolean,
+    route: StreamingTitleAccessRoute,
+): number => {
+    let maskId = classes.maskOfCountry.get(countryId);
+    if (maskId === undefined) {
+        let mask = '';
+        for (let index = 0; index < plan.global.length; index++) mask += plan.global[index] || plan.countries[index]!.has(countryId) ? '1' : '0';
+        maskId = classes.maskIds.get(mask);
+        if (maskId === undefined) { maskId = classes.maskIds.size; classes.maskIds.set(mask, maskId); }
+        classes.maskOfCountry.set(countryId, maskId);
+    }
+    let routeId: number;
+    if (route.kind === 'SUBSCRIPTION') {
+        let known = classes.planRoutes.get(route.planId);
+        if (known === undefined) { known = 3 + classes.planRoutes.size; classes.planRoutes.set(route.planId, known); }
+        routeId = known;
+    } else routeId = route.kind === 'AD_SUPPORTED' ? 0 : route.kind === 'RENTAL' ? 1 : 2;
+    if (routeId >= ROUTE_SLOTS) return -1;
+    return ((maskId * 4) + (marketActive ? 2 : 0) + (ownedUsable ? 1 : 0)) * ROUTE_SLOTS + routeId;
+};
 export const evaluatePlayerStreamingTitleRoute = (
     player: Player,
     projectId: string,
@@ -189,11 +278,14 @@ export const evaluatePlayerStreamingTitleRoute = (
     const canUseOwnedPosition = title.owned && (hasPreparedTitle && prepared?.ownedCountryIds
         ? prepared.ownedCountryIds.has(countryId)
         : getOwnedTitleCountryAccess(player, projectId, [countryId], absoluteWeek).includes(countryId));
-    const configuredModes = [
+    /* Phase 4 (27 Nov 2026): built only where an answer is worked out, not for an answer handed out again */
+    const ownedPositionOf = () => {
+    /* Streaming bloat B3 (24 Nov 2026): the modes are only read by the owned position, so they are built only with it */
+    const configuredModes = canUseOwnedPosition ? [
         ...(offer.subscriptions.length ? ['SUBSCRIPTION' as const] : []),
         ...(offer.freeAdOffer ? ['AD_SUPPORTED' as const] : []),
         ...(offer.storeOffer ? ['RENTAL' as const, 'PURCHASE' as const] : []),
-    ];
+    ] : [];
     const ownedPosition = canUseOwnedPosition ? {
         contractId: `owned:${projectId}`,
         territory: 'GLOBAL' as const,
@@ -209,20 +301,75 @@ export const evaluatePlayerStreamingTitleRoute = (
             source: 'EXPLICIT' as const,
         },
     } : null;
-    const positions = [...(ownedPosition ? [ownedPosition] : []), ...title.licensedPositions]
-        .sort((left, right) => (
-            Number(right.territory === 'GLOBAL' || right.countryIds.includes(countryId))
-            - Number(left.territory === 'GLOBAL' || left.countryIds.includes(countryId))
-        ));
+        return ownedPosition;
+    };
+    const marketActive = prepared?.activeCountryIds
+        ? prepared.activeCountryIds.has(countryId)
+        : getOwnedPlatformPackageCountryIds(platform).includes(countryId);
+    const plan = hasPreparedTitle && !prepared!.viewerProof ? positionPlanOf(title) : null;
+    if (plan) {
+        // Phase 4: the title's answer for this class, if it was worked out this week
+        const classes = routeAnswerClassesOf(title, offer);
+        const slot = routeAnswerSlot(classes, plan, countryId, marketActive, canUseOwnedPosition, route);
+        const known = slot >= 0 ? classes.decisions[slot] : undefined;
+        if (known && !classes.check) return known;
+        const decision = ((): StreamingTitleAccessDecision => {
+        const ownedPosition = ownedPositionOf();
+        // B3: one input, its position set before each ask (the rights check reads it and keeps nothing)
+        const input: StreamingTitleAccessInput = {
+            titleId: projectId,
+            countryId,
+            absoluteWeek,
+            productionReadyAtAbsoluteWeek: title.productionReadyAtAbsoluteWeek,
+            generalReleaseAtAbsoluteWeek: title.generalReleaseAtAbsoluteWeek,
+            marketActive,
+            offer,
+            route,
+            viewerProof: undefined,
+            position: null,
+        };
+        let denial: StreamingTitleAccessDecision | null = null;
+        if (ownedPosition) {
+            input.position = ownedPosition;
+            const decision = evaluateStreamingTitleRoute(input);
+            if (decision.allowed) return decision;
+            denial = decision;
+        }
+        const licensed = title.licensedPositions;
+        let firstOutside: (typeof licensed)[number] | null = null;
+        for (let index = 0; index < licensed.length; index++) {
+            if (plan.global[index] || plan.countries[index]!.has(countryId)) {
+                input.position = licensed[index];
+                const decision = evaluateStreamingTitleRoute(input);
+                if (decision.allowed) return decision;
+                denial ||= decision;
+            } else firstOutside ||= licensed[index];
+        }
+        if (denial) return denial;
+        input.position = firstOutside;
+        return evaluateStreamingTitleRoute(input);
+        })();
+        if (known) {
+            // the week tests: an answer handed out again must be the one worked out afresh
+            if (JSON.stringify(known) !== JSON.stringify(decision)) {
+                throw new Error(`Route answer class differs: ${projectId} ${countryId} ${JSON.stringify(route)}`);
+            }
+            const counts = globalThis as RouteClassCheckGlobals;
+            counts.__AE_STREAMING_ROUTE_CLASS_CHECKED__ = (counts.__AE_STREAMING_ROUTE_CLASS_CHECKED__ || 0) + 1;
+            return known;
+        }
+        if (slot >= 0) classes.decisions[slot] = decision;
+        return decision;
+    }
+    const ownedPosition = ownedPositionOf();
+    const positions = positionsSortedAsBefore([...(ownedPosition ? [ownedPosition] : []), ...title.licensedPositions], countryId);
     const base = {
         titleId: projectId,
         countryId,
         absoluteWeek,
         productionReadyAtAbsoluteWeek: title.productionReadyAtAbsoluteWeek,
         generalReleaseAtAbsoluteWeek: title.generalReleaseAtAbsoluteWeek,
-        marketActive: prepared?.activeCountryIds
-            ? prepared.activeCountryIds.has(countryId)
-            : getOwnedPlatformPackageCountryIds(platform).includes(countryId),
+        marketActive,
         offer,
         route,
         viewerProof:prepared?.viewerProof,

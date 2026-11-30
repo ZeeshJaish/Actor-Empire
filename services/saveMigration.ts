@@ -15,7 +15,7 @@ import { INITIAL_PLAYER, type Business, type Message, type NewsItem, type Player
 import { ensureLifestyleActivityState } from './lifestyleActivities';
 import { getAbsoluteWeek, getRelationshipContactAbsoluteWeek, inferStreamingStartWeekAbsolute } from './legacyLogic';
 import { normalizeNewPlayerTutorialState } from './newPlayerTutorial';
-import { createGlobalActorPackNPCs, recoverInheritedGlobalActorPackIds, NPC_DATABASE } from './npcLogic';
+import { createMissingGlobalActorPackNPCs, recoverInheritedGlobalActorPackIds, NPC_DATABASE } from './npcLogic';
 import { inferDatingNameGender } from './datingLogic';
 import {
     getStockOutstandingShares,
@@ -36,6 +36,7 @@ import { normalizeOwnedStreamingPlatformState } from './ownedStreamingPlatform';
 import { restoreDroppedOriginalCommissions } from './originalsCommissionRepair';
 import { holdPrelaunchPurchasesForSlate } from './streamingCatalog';
 import { normalizeIndustryProductions } from './industryProductions';
+import { normalizePastFilms } from './pastFilms';
 import type { IndustryProductionCommitment } from '../types';
 import {
     getCanonicalScheduledRivals,
@@ -864,16 +865,14 @@ const migrateFlags = (flags: any, player: Player) => {
             ...existingExtraNPCs.map(npc => String(npc.id || '')),
             ...existingExtraNPCs.map(npc => String(npc.name || '')),
         ]);
-        const packNPCs = enabledGlobalActorPacks.flatMap(packId => createGlobalActorPackNPCs(packId));
-        const missingPackNPCs = packNPCs.filter(npc => {
-            const id = String(npc.id || '');
-            const name = String(npc.name || '');
+        // 29 Nov 2026: only the missing profiles are made (createMissingGlobalActorPackNPCs); the same rows, the same test.
+        const missingPackNPCs = enabledGlobalActorPacks.flatMap(packId => createMissingGlobalActorPackNPCs(packId, (id, name) => {
             if (isKnownDeceasedNpc({ flags: nextFlags } as Player, id)) return false;
             if (existingKeys.has(id) || existingKeys.has(name)) return false;
             existingKeys.add(id);
             existingKeys.add(name);
             return true;
-        });
+        }));
         nextFlags.enabledGlobalActorPacks = enabledGlobalActorPacks;
         nextFlags.extraNPCs = [...existingExtraNPCs, ...missingPackNPCs];
     }
@@ -1310,6 +1309,7 @@ const migrateSave = (input: Partial<Player> | Player, options: { fromScreen?: bo
                 base.commitments,
             ),
             industryProductions: migratedIndustryProductions,
+            ...(base.world?.pastFilms !== undefined ? { pastFilms: normalizePastFilms(base.world.pastFilms) } : {}),
             upcomingRivals: getCanonicalScheduledRivals({
                 ...(base.world || INITIAL_PLAYER.world),
                 industryProductions: migratedIndustryProductions,
