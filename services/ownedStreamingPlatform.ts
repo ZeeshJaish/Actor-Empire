@@ -4504,6 +4504,16 @@ const normalizeOwnedStreamingPlatformStateFresh = (
         const week = Number(identitySource[key]);
         if (normalizedIdentity && Number.isFinite(week) && week >= 0) normalizedIdentity[key] = Math.round(week);
     }
+    /* 2026-12-03: the last rename, the old name and how it landed */
+    const renamedWeek = Number(identitySource.renamedAtAbsoluteWeek);
+    if (normalizedIdentity && Number.isFinite(renamedWeek) && renamedWeek >= 0) {
+        normalizedIdentity.renamedAtAbsoluteWeek = Math.round(renamedWeek);
+        const previousName = cleanText(identitySource.previousName, '', 60);
+        if (previousName) normalizedIdentity.previousName = previousName;
+        if (identitySource.renameReaction === 'WARM' || identitySource.renameReaction === 'MIXED' || identitySource.renameReaction === 'COLD') {
+            normalizedIdentity.renameReaction = identitySource.renameReaction;
+        }
+    }
 
     // Acquired rights are durable records rather than rolling UI/history data.
     // Keep every valid entitlement, including expired/transferred records used

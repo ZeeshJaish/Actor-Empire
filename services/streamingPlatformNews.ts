@@ -138,6 +138,22 @@ const brandStory = (entry: OwnedStreamingLedgerEntry, name: string): (PlatformSt
         return { type: 'PLATFORM_REBRANDED', importance: 'HIGH', headline: `${name} unveils a new look`,
             detail: `${what[0].toUpperCase()}${what.slice(1)}; the name stays. Fans are split: some miss the old look.` };
     }
+    /* 2026-12-03: a new name, and how it landed (rolled at the rename, services/streamingRenameBuzz.ts) */
+    if (change === 'NAME') {
+        const from = String(entry.metadata?.previousName || 'the service');
+        const to = String(entry.metadata?.newName || name);
+        const reaction = entry.metadata?.reaction;
+        if (reaction === 'WARM') {
+            return { type: 'PLATFORM_RENAME_PRAISED', importance: 'HIGH', headline: `${from} is now ${to}, and fans love it`,
+                detail: `The new name is landing well: viewers are sharing it and new sign-ups are picking up.` };
+        }
+        if (reaction === 'COLD') {
+            return { type: 'PLATFORM_RENAME_PANNED', importance: 'HIGH', headline: `${from} is now ${to}, and fans are not happy`,
+                detail: `Viewers miss the old name and critics are calling the rename a costly mistake. Some subscribers are cancelling.` };
+        }
+        return { type: 'PLATFORM_RENAMED', importance: 'HIGH', headline: `${from} is now ${to}`,
+            detail: `The service has a new name. Fans are split: some like it, some miss ${from}.` };
+    }
     if (change === 'IDENT') {
         return { type: 'PLATFORM_REBRANDED', importance: 'MEDIUM', headline: `${name} has a new ident`,
             detail: 'The app now opens on a new ident. Viewers will hear it each time they open the app.' };

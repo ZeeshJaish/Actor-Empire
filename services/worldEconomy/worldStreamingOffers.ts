@@ -7,6 +7,7 @@ import type {
     WorldStreamingPlanOffer,
     WorldStreamingPlatformOffer,
 } from '../../types';
+import { getStreamingRenameBuzz } from '../streamingRenameBuzz';
 import { createDeterministicId } from '../deterministicRandom';
 import {
     STREAMING_AD_LEVEL_EFFECTS,
@@ -357,7 +358,8 @@ const createPlayerOffer = (player: Player, absoluteWeek: number, preparedContext
             return [countryId, country ? streamingPhoneOnlyShare(country) : 0];
         }))
         : undefined;
-    const sourceFingerprint = createDeterministicId('world-streaming-player-offer', platform.serviceConfiguration.revision,
+    const renameBuzz = getStreamingRenameBuzz(platform.identity, absoluteWeek);
+    const sourceFingerprint = createDeterministicId('world-streaming-player-offer', platform.serviceConfiguration.revision, `rename:${renameBuzz.reputationDelta}`,
         activeCountryIds.join(','), plans.map(plan => `${plan.id}:${plan.monthlyPrice}:${plan.featureIds.join('.')}:${plan.ads}:${plan.appealIndex}`).join('|'),
         commercialSignature(pricing),
         catalogueStrengthIndex, activeCountryIds.map(id => `${id}:${catalogueStrengthByCountry[id]}`).join(','),
@@ -395,7 +397,8 @@ const createPlayerOffer = (player: Player, absoluteWeek: number, preparedContext
         localizationStrengthByCountry,
         /* #153: a service is taken at 45 until its prestige passes that; before, its first points of prestige (an
            award nomination, a counter-programme) dropped its reputation from 45 to them */
-        reputationIndex: clamp(Math.max(45, platform.competitiveWorld.globalPrestige), 0, 100),
+        /* 2026-12-03: a rename's weeks of buzz, loved or panned (streamingRenameBuzz.ts) */
+        reputationIndex: clamp(Math.max(45, platform.competitiveWorld.globalPrestige) + renameBuzz.reputationDelta, 0, 100),
         reliabilityIndex: round2(clamp(reliabilityIndex + decisionReliabilityBoost, 0, 100)),
         marketingIndex: playerMarketingIndex,
         ...(playerMarketingByCountry ? { marketingIndexByCountry: playerMarketingByCountry } : {}),

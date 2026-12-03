@@ -1,4 +1,5 @@
 import { advanceOriginalPitches } from './originalsPitches';
+import { getStreamingRenameBuzz } from './streamingRenameBuzz';
 import { runOriginalLicenceWeek, runOriginalPitchRivalsWeek } from './originalsRivals';
 import { gameWeekText } from './gameWeek';
 import { processAuctionFutureFunding } from './streamingAuctionFunding';
@@ -567,6 +568,8 @@ export const processOwnedStreamingPlatformWeek = (
     const competitiveEffects = getStreamingCompetitiveWeeklyEffects(platform, absoluteWeek);
     const acquisitionEffects = getStreamingAcquisitionWeeklyEffects(platform);
     const crisisEffects = getStreamingCrisisWeeklyEffects(platform);
+    /* 2026-12-03: a rename's weeks of buzz (older saves without the world customer model read it here) */
+    const renameBuzz = getStreamingRenameBuzz(platform.identity, absoluteWeek);
     const infrastructureOperationsEffects = getStreamingInfrastructureOperationsEffects(platform);
     const eraEffects = getStreamingEraWeeklyEffects(platform);
 
@@ -673,6 +676,7 @@ export const processOwnedStreamingPlatformWeek = (
         + competitiveEffects.acquisitionRateDelta
         + acquisitionEffects.acquisitionRateDelta
         + crisisEffects.acquisitionRateDelta
+        + renameBuzz.acquisitionRateDelta
         + infrastructureOperationsEffects.acquisitionRateDelta
         + eraEffects.acquisitionRateDelta,
         0.002,
@@ -683,6 +687,7 @@ export const processOwnedStreamingPlatformWeek = (
         + competitiveEffects.acquisitionRateDelta
         + acquisitionEffects.acquisitionRateDelta
         + crisisEffects.acquisitionRateDelta
+        + renameBuzz.acquisitionRateDelta
         + infrastructureOperationsEffects.acquisitionRateDelta
         + eraEffects.acquisitionRateDelta,
         0.002,
@@ -762,6 +767,7 @@ export const processOwnedStreamingPlatformWeek = (
         + competitiveEffects.churnRateDelta
         + acquisitionEffects.churnRateDelta
         + crisisEffects.churnRateDelta
+        + renameBuzz.churnRateDelta
         + infrastructureOperationsEffects.churnRateDelta
         + eraEffects.churnRateDelta,
         0.004,
@@ -772,6 +778,7 @@ export const processOwnedStreamingPlatformWeek = (
         + competitiveEffects.churnRateDelta
         + acquisitionEffects.churnRateDelta
         + crisisEffects.churnRateDelta
+        + renameBuzz.churnRateDelta
         + infrastructureOperationsEffects.churnRateDelta
         + eraEffects.churnRateDelta,
         0.004,

@@ -357,6 +357,10 @@ export type IndustryEventType =
     /** #117 (plan §18.7): a new look or ident, a new front page */
     | 'PLATFORM_REBRANDED'
     | 'PLATFORM_APP_REDESIGNED'
+    /** 2026-12-03: the service takes a new name, and how it lands: loved, split, or panned */
+    | 'PLATFORM_RENAME_PRAISED'
+    | 'PLATFORM_RENAMED'
+    | 'PLATFORM_RENAME_PANNED'
     /** #117: a free tier opened (not "a price cut"), and the offer's other moves: the main offer switched, a free tier
         closed, subscriptions turned off, the store opened, ads taken off a plan */
     | 'PLATFORM_FREE_TIER'
@@ -3245,7 +3249,17 @@ export interface OwnedStreamingPlatformIdentity {
     lookChangedAtAbsoluteWeek?: number;
     /** #116: the week a new ident was last commissioned after launch; the next waits 4 weeks */
     identChangedAtAbsoluteWeek?: number;
+    /** 2026-12-03 (Zeesh): the week the service last took a new name; the next waits a year. The slug (the company's id)
+        never changes, so deals and rights keep pointing at it. */
+    renamedAtAbsoluteWeek?: number;
+    /** the name it had before the last rename, for the news ("FLIX+ is now NOVA") */
+    previousName?: string;
+    /** how the world took the last rename: its weeks of buzz read this (services/streamingRenameBuzz.ts) */
+    renameReaction?: StreamingRenameReaction;
 }
+
+/** how viewers and critics take a new name: warmly, split, or badly */
+export type StreamingRenameReaction = 'WARM' | 'MIXED' | 'COLD';
 
 export interface OwnedStreamingFoundingDraft {
     currentStep: number;

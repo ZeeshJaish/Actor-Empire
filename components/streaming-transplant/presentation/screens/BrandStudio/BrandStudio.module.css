@@ -28,8 +28,9 @@
 .pscreen > div { position: absolute; left: 0; top: 0; transform: scale(.2587); transform-origin: 0 0; }
 
 /* tabs */
-.tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 14px 14px 0; padding: 4px; border-radius: 14px; background: rgba(255,255,255,.04); }
-.studio .tab { min-height: 40px; border-radius: 10px; font-size: 11px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: #8b93a5; text-align: center; }
+.tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 14px 14px 0; padding: 4px; border-radius: 14px; background: rgba(255,255,255,.04); }
+/* 2026-12-03: four tabs in one row (Name joined); a long label wraps inside its tab on a 320px phone, never clipped */
+.studio .tab { min-width: 0; min-height: 40px; padding: 4px 3px; border-radius: 10px; font-size: 10.5px; font-weight: 800; letter-spacing: .06em; line-height: 1.15; text-transform: uppercase; color: #8b93a5; text-align: center; overflow-wrap: anywhere; }
 .studio .tabOn { background: var(--epx-brand, #6d5dfb); color: var(--epx-brand-ink, #fff); box-shadow: 0 6px 16px rgba(0,0,0,.35); }
 
 .pane { display: flex; flex-direction: column; gap: 10px; padding: 14px; }
@@ -174,3 +175,17 @@
 .studio .apply { flex: none; min-height: 48px; padding: 0 16px; border-radius: 14px; background: var(--epx-brand, #6d5dfb); color: var(--epx-brand-ink, #fff);
   font-size: 12px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; box-shadow: 0 8px 20px rgba(0,0,0,.35), inset 0 1px rgba(255,255,255,.22); }
 .studio .apply:disabled { background: rgba(255,255,255,.08); color: #8b93a5; box-shadow: none; }
+
+/* 2026-12-03: a new name (no color-mix here: old Android WebViews) */
+.studio .nameInput { width: 100%; min-height: 48px; padding: 10px 14px; border-radius: 14px; border: 1px solid rgba(255,255,255,.16);
+  background: rgba(255,255,255,.04); color: #fff; font-size: 16px; font-weight: 800; letter-spacing: .04em;
+  -webkit-user-select: text; user-select: text; scroll-margin-bottom: 120px; }
+.studio .nameInput:focus { outline: none; border-color: var(--epx-brand, #6d5dfb); }
+.studio .nameInput:disabled { opacity: .5; }
+.odds { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.odds span { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 9px 10px; border-radius: 12px; border: 1px solid rgba(255,255,255,.1); background: rgba(255,255,255,.03); }
+.odds b { font-size: 16px; font-weight: 900; }
+.odds small { font-size: 9.5px; color: #8b93a5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.oddWarm b { color: #4ade80; }
+.oddMixed b { color: #fbbf24; }
+.oddCold b { color: #f87171; }

@@ -24,6 +24,11 @@ import { compactOwnedStreamingPlatformForPersistence, normalizeOwnedStreamingPla
 import { STREAMING_IDENT_PACKAGE_COSTS, STREAMING_IDENT_PACKAGE_DURATIONS } from './streamingLaunchProgram';
 import { streamingLaunchUnlockLock } from './streamingLaunchUnlocks';
 import { resolveStreamingTechTree } from './streamingTechTreeCatalogue';
+import { REAL_STREAMING_PLATFORM_BRANDS } from './streamingPlatformBrandRegistry';
+import {
+    STREAMING_RENAME_MAX_LENGTH, STREAMING_RENAME_MIN_LENGTH, STREAMING_RENAME_WAIT_WEEKS, type StreamingRenameOdds, type StreamingRenameStanding,
+    getStreamingRenameCost, getStreamingRenameOdds, rollStreamingRenameReaction, streamingRenameWaitWeeks,
+} from './streamingRenameBuzz';
 
 export const STREAMING_BRAND_CHANGE_WEEKS = 4;
 /** the included ident, made again */
@@ -82,7 +87,37 @@ export interface StreamingBrandStudioView {
     /** weeks until the next new ident may be commissioned (after launch); 0 now */
     identWaitWeeks: number;
     treasury: number;
+    /** 2026-12-03: a new name */
+    name: string;
+    renameCost: number;
+    /** weeks until the next rename; 0 now */
+    renameWaitWeeks: number;
+    renameOdds: StreamingRenameOdds;
+    previousName: string | null;
 }
+
+type PlatformState = ReturnType<typeof normalizeOwnedStreamingPlatformState>;
+const renameStanding = (platform: PlatformState, week: number): StreamingRenameStanding => {
+    const crises = platform.crisisSecurity?.crises || [];
+    return {
+        subscribers: platform.metrics.subscribers,
+        weeksLive: platform.launchCommit ? Math.max(0, week - (Number.isFinite(platform.launchCommit.committedAtAbsoluteWeek) ? platform.launchCommit.committedAtAbsoluteWeek : week)) : null,
+        publicTrust: Number.isFinite(platform.crisisSecurity?.publicTrust) ? platform.crisisSecurity.publicTrust : 70,
+        recentCrisis: crises.some(crisis => crisis.stage !== 'RESOLVED'
+            || (Number.isFinite(crisis.resolvedAtAbsoluteWeek) && week - Number(crisis.resolvedAtAbsoluteWeek) <= 26)),
+    };
+};
+
+/** the same rules as the founding name (2 to 32 characters, a letter or digit), and not a rival's name */
+export const cleanStreamingPlatformName = (value: string): string => String(value || '').replace(/\s+/g, ' ').trim().slice(0, STREAMING_RENAME_MAX_LENGTH);
+export const streamingRenameProblem = (value: string, currentName: string): string | null => {
+    const clean = cleanStreamingPlatformName(value);
+    if (clean.length < STREAMING_RENAME_MIN_LENGTH || !/[a-z0-9]/i.test(clean)) return `A name needs ${STREAMING_RENAME_MIN_LENGTH} to ${STREAMING_RENAME_MAX_LENGTH} characters.`;
+    if (clean === currentName.trim()) return 'This is the name you have.';
+    const lower = clean.toLowerCase();
+    if (Object.values(REAL_STREAMING_PLATFORM_BRANDS).some(brand => brand.displayName.trim().toLowerCase() === lower)) return 'A rival already goes by that name.';
+    return null;
+};
 
 export const getStreamingBrandStudioView = (player: Player): StreamingBrandStudioView => {
     const platform = normalizeOwnedStreamingPlatformState(player.ownedStreamingPlatform, player.id);
@@ -94,6 +129,11 @@ export const getStreamingBrandStudioView = (player: Player): StreamingBrandStudi
         lookWaitWeeks: waitWeeks(platform.identity?.lookChangedAtAbsoluteWeek, week),
         identWaitWeeks: waitWeeks(platform.identity?.identChangedAtAbsoluteWeek, week),
         treasury: platform.treasuryCash,
+        name: platform.identity?.name || '',
+        renameCost: getStreamingRenameCost(platform.metrics.subscribers),
+        renameWaitWeeks: streamingRenameWaitWeeks(platform.identity?.renamedAtAbsoluteWeek, week),
+        renameOdds: getStreamingRenameOdds(renameStanding(platform, week)),
+        previousName: platform.identity?.previousName || null,
     };
 };
 
@@ -199,3 +239,47 @@ export const rebrandStreamingIdent = (player: Player, input: {
     }, player.id);
     return { player: { ...player, ownedStreamingPlatform: nextPlatform }, changed: true, reason: 'APPLIED', message: `New ident commissioned for ${money(cost)}.` };
 };
+
+/**
+ * A new name (2026-12-03): the name people see changes everywhere it is read; the slug, the company's id, stays, so
+ * every deal, right and auction keeps pointing at the same company. Old news and history keep the old name: it was
+ * true then. Paid now from the treasury; the next waits a year. How the world takes it is rolled now and voiced in
+ * next week's news (streamingPlatformNews.ts); its buzz moves reputation, sign-ups and cancellations for 6 weeks.
+ */
+export const renameStreamingPlatform = (player: Player, requestedName: string): StreamingBrandChangeResult => {
+    const platform = normalizeOwnedStreamingPlatformState(player.ownedStreamingPlatform, player.id);
+    if (!platform.identity) return { player, changed: false, reason: 'INVALID_STATE', message: 'There is no service to rename yet.' };
+    const buildLock = getStreamingOpeningLock(player);
+    if (buildLock.planLocked) return { player, changed: false, reason: 'INVALID_STATE', message: buildLock.message };
+    const oldName = platform.identity.name;
+    const problem = streamingRenameProblem(requestedName, oldName);
+    if (problem) return { player, changed: false, reason: problem === 'This is the name you have.' ? 'NO_CHANGE' : 'INVALID_STATE', message: problem };
+    const newName = cleanStreamingPlatformName(requestedName);
+    const week = getAbsoluteWeek(player.age, player.currentWeek);
+    const wait = streamingRenameWaitWeeks(platform.identity.renamedAtAbsoluteWeek, week);
+    if (wait > 0) return { player, changed: false, reason: 'WAIT', message: `A name needs time to stick. The next rename can come in ${wait} week${wait === 1 ? '' : 's'}.` };
+    const cost = getStreamingRenameCost(platform.metrics.subscribers);
+    if (platform.treasuryCash < cost) return { player, changed: false, reason: 'INSUFFICIENT_TREASURY', message: `A new name costs ${money(cost)}; the treasury has ${money(platform.treasuryCash)}.` };
+    const standing = renameStanding(platform, week);
+    const reaction = rollStreamingRenameReaction(standing, platform.simulationSeed, week, newName);
+    const key = `brand-name:${week}:${newName.toLowerCase()}`;
+    const nextPlatform = compactOwnedStreamingPlatformForPersistence({
+        ...platform,
+        treasuryCash: platform.treasuryCash - cost,
+        identity: { ...platform.identity, name: newName, previousName: oldName, renamedAtAbsoluteWeek: week, renameReaction: reaction },
+        costCommitments: [...platform.costCommitments, paid(platform.simulationSeed, key, 'new name rollout', cost, week, `brand-name:${week}`)],
+        eventLedger: [...platform.eventLedger, line(platform.simulationSeed, key, week,
+            `${oldName} became ${newName}.`,
+            { cost, brandChange: 'NAME', previousName: oldName, newName, reaction })],
+    }, player.id);
+    return {
+        player: { ...player, ownedStreamingPlatform: nextPlatform },
+        changed: true,
+        reason: 'APPLIED',
+        message: standing.weeksLive === null
+            ? `${oldName} is now ${newName}, for ${money(cost)}.`
+            : `${oldName} is now ${newName}, for ${money(cost)}. The world reacts next week.`,
+    };
+};
+
+export { STREAMING_RENAME_WAIT_WEEKS };

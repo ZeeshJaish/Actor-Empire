@@ -136,7 +136,7 @@ import {
 } from '../services/team/streamingTeam';
 import { ViewerApp as StreamingViewerApp } from './streaming-transplant/StreamingViewerExperience';
 import { StreamingBrandStudio } from './streaming-transplant/StreamingBrandStudio';
-import { applyStreamingBrandLook, getStreamingBrandStudioView, rebrandStreamingIdent } from '../services/streamingBrandStudio';
+import { applyStreamingBrandLook, getStreamingBrandStudioView, rebrandStreamingIdent, renameStreamingPlatform } from '../services/streamingBrandStudio';
 import { streamingLaunchUnlockLock } from '../services/streamingLaunchUnlocks';
 import { resolveStreamingTechTree } from '../services/streamingTechTreeCatalogue';
 import { getStreamingWeeklyChartView } from '../services/streamingWeeklyChart';
@@ -3127,6 +3127,11 @@ function StreamingPlatformHQInner({ player, onUpdatePlayer, onTrustedMarketUpdat
           return { ok: result.changed, message: result.message };
         }}
         onApplyFrontPage={offerActions.applyStorefront}
+        onRename={name => {
+          const result = renameStreamingPlatform(player, name);
+          if (result.changed) persistCanonical(result.player);
+          return { ok: result.changed, message: result.message };
+        }}
         onGoToTech={techId => { setShowBrandStudio(false); openPlatformTab('TECH', techId); }}
         onOpenDefineLaunch={() => { setShowBrandStudio(false); openLaunchDestination('SERVICE_IDENTITY'); }}
         onClose={() => setShowBrandStudio(false)}

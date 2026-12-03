@@ -75,6 +75,22 @@ const PLATFORM_OPINIONS: Partial<Record<IndustryEventFact['type'], { against: st
         for: 'The new look finally matches the service it has become.',
         neutral: 'Viewers will judge the new look in the app, not in the announcement.',
     },
+    /* 2026-12-03 (Zeesh: "social and news buzz either positive or negative"): a new name, as it landed */
+    PLATFORM_RENAME_PRAISED: {
+        against: 'A good name is nice; it will not write the next hit.',
+        for: 'Finally a name that sounds like the service it has become. Great call.',
+        neutral: 'People like the new name; now the shows have to live up to it.',
+    },
+    PLATFORM_RENAMED: {
+        against: 'Millions spent on a new name, and the shows are the same as last week.',
+        for: 'A bold reset. Give it a few weeks and nobody will remember the old one.',
+        neutral: 'Viewers are split; a name sticks only if the shows make it stick.',
+    },
+    PLATFORM_RENAME_PANNED: {
+        against: 'Nobody asked for this. Throwing away a name people knew is a costly mistake.',
+        for: 'Every new name gets hated for a month. Wait and see.',
+        neutral: 'Viewers miss the old name; the cancellations will say how much.',
+    },
     /* #200 */
     PLATFORM_EXECUTIVE_LEFT: {
         against: 'People do not leave a company that has its act together.',
@@ -133,6 +149,9 @@ const PLATFORM_ANALYSIS: Partial<Record<IndustryEventFact['type'], string>> = {
     PLATFORM_QUALITY_GAP: 'Viewers who chase picture weigh the best on offer; the gap will show in who signs up.',
     PLATFORM_REBRANDED: 'A new look earns its cost only if it brings in sign-ups.',
     PLATFORM_APP_REDESIGNED: 'A home screen earns its keep in how fast viewers press play.',
+    PLATFORM_RENAME_PRAISED: 'A loved name brings sign-ups for a few weeks; the catalogue has to keep them.',
+    PLATFORM_RENAMED: 'A new name earns its cost only if people use it and sign up under it.',
+    PLATFORM_RENAME_PANNED: 'The number to watch is how many subscribers cancel over the old name in the weeks ahead.',
     PLATFORM_EXECUTIVE_LEFT: 'An empty chair slows what that chair ran; how long it stays empty is the number to watch.',
     PLATFORM_EXECUTIVE_HIRED: 'A new chief changes what a service does first; it takes a year to show in the numbers.',
     PLATFORM_FREE_TIER: 'A free tier widens the door; the money is in how many walk on to a paid plan.',

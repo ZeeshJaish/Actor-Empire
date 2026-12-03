@@ -23,14 +23,14 @@ import {
 import { convertStreamingBrandMark } from '../../services/streamingBrandImage';
 import { playStreamingIdentPreview } from '../../services/streamingIdentAudio';
 import type { StreamingBrandLook, StreamingBrandStudioView } from '../../services/streamingBrandStudio';
-import { getStreamingIdentChangeCost, streamingBrandLookChanges } from '../../services/streamingBrandStudio';
+import { cleanStreamingPlatformName, getStreamingIdentChangeCost, streamingBrandLookChanges, streamingRenameProblem } from '../../services/streamingBrandStudio';
 import type { StreamingIdentPackageId, StreamingSoundIdentKey, StreamingTechId, StreamingTypefaceId, StreamingWordmarkStyleId } from '../../types';
 import { StreamingViewerHomePreview } from './StreamingViewerHomes';
 import { getStreamingStorefrontDefinition } from '../../services/streamingStorefront';
 import { STREAMING_IDENT_SURFACES, StreamingIdentPlayer } from './StreamingIdentPlayer';
 import { STREAMING_IDENT_SOUNDS, streamingIdentSoundInfo, streamingIdentWaveBars } from './identSounds';
 
-type Tab = 'LOOK' | 'IDENT' | 'FRONT';
+type Tab = 'LOOK' | 'IDENT' | 'FRONT' | 'NAME';
 type Result = { ok: boolean; message: string };
 
 /* #119: each kit says what it is (`line`) and what viewers get (`what`); the stage plays it, the card shows its still */
@@ -78,16 +78,18 @@ export interface StreamingBrandStudioProps {
   onApplyLook: (look: StreamingBrandLook) => Result;
   onApplyIdent: (input: { soundIdentKey: StreamingSoundIdentKey; identPackageId: StreamingIdentPackageId }) => Result;
   onApplyFrontPage?: (layoutId: string) => Result;
+  /** 2026-12-03: a new name (cost, a year's wait, and the world's reaction) */
+  onRename?: (name: string) => Result;
   onGoToTech?: (techId: StreamingTechId) => void;
   /** before launch the ident and the front page are set in Define the Launch */
   onOpenDefineLaunch?: () => void;
   onClose: () => void;
   /** the tab it opens on (Look when absent) */
-  initialTab?: 'LOOK' | 'IDENT' | 'FRONT';
+  initialTab?: 'LOOK' | 'IDENT' | 'FRONT' | 'NAME';
 }
 
 export const StreamingBrandStudio: React.FC<StreamingBrandStudioProps> = ({
-  brand, view, ident, identLocks, identPlus = [], frontPage, onApplyLook, onApplyIdent, onApplyFrontPage, onGoToTech, onOpenDefineLaunch, onClose, initialTab = 'LOOK',
+  brand, view, ident, identLocks, identPlus = [], frontPage, onApplyLook, onApplyIdent, onApplyFrontPage, onRename, onGoToTech, onOpenDefineLaunch, onClose, initialTab = 'LOOK',
 }) => {
   const [tab, setTab] = useState<Tab>(initialTab);
   const [draft, setDraft] = useState<Brand>(brand);
@@ -95,6 +97,9 @@ export const StreamingBrandStudio: React.FC<StreamingBrandStudioProps> = ({
   const [kit, setKit] = useState<StreamingIdentPackageId>(ident.packageId || 'STANDARD');
   const [layout, setLayout] = useState<string>(frontPage.currentId || 'cinema');
   const [feedback, setFeedback] = useState<Result | null>(null);
+  const [nameDraft, setNameDraft] = useState('');
+  /* after a rename the brand comes back with the new name; the draft look keeps its choices and takes the name */
+  useEffect(() => { setDraft(current => (current.name === brand.name ? current : { ...current, name: brand.name })); }, [brand.name]);
   const [upload, setUpload] = useState<'idle' | 'busy' | 'error'>('idle');
   /* #119: bumping `take` replays the stage; `playing` lights the sound card while it sounds */
   const [take, setTake] = useState(0);
@@ -139,6 +144,10 @@ export const StreamingBrandStudio: React.FC<StreamingBrandStudioProps> = ({
   const layoutDef = frontPage.layouts.find(item => item.id === layout);
   const layoutEffects = getStreamingStorefrontDefinition(layout)?.effects ?? null;
   const frontChanged = layout !== frontPage.currentId;
+  /* 2026-12-03: the name typed, checked as the service checks it; the preview shows it while it is valid */
+  const cleanName = cleanStreamingPlatformName(nameDraft);
+  const nameProblem = nameDraft.trim() ? streamingRenameProblem(nameDraft, view.name || brand.name) : null;
+  const shownName = tab === 'NAME' && cleanName && !nameProblem ? cleanName : brand.name;
 
   const set = (patch: Partial<Brand>) => { setFeedback(null); setDraft(current => ({ ...current, ...patch })); };
   const onUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -198,6 +207,18 @@ export const StreamingBrandStudio: React.FC<StreamingBrandStudioProps> = ({
           go: () => run(onApplyIdent({ soundIdentKey: sound, identPackageId: kit })) },
       };
     }
+    if (tab === 'NAME') {
+      if (view.renameWaitWeeks > 0) return { what: 'THE NEW NAME IS STILL SINKING IN', line: `Next rename in ${weeks(view.renameWaitWeeks)}`, action: null };
+      if (!nameDraft.trim()) return { what: 'YOUR NAME', line: 'Type a new name above', action: null };
+      if (nameProblem) return { what: 'NOT THIS NAME', line: nameProblem, action: null };
+      const short = view.treasury < view.renameCost;
+      return {
+        what: `RENAME TO ${cleanName.toUpperCase()}`,
+        line: `${money(view.renameCost)} · then a year before the next`,
+        action: onRename ? { label: short ? `${money(view.renameCost - view.treasury)} short` : `Rename · ${money(view.renameCost)}`, disabled: short,
+          go: () => { const result = onRename(cleanName); run(result); if (result.ok) setNameDraft(''); } } : null,
+      };
+    }
     if (!view.live) return { what: 'BEFORE LAUNCH', line: 'The front page is chosen in Define the Launch', action: onOpenDefineLaunch ? { label: 'Define the Launch ›', disabled: false, go: onOpenDefineLaunch } : null };
     if (!frontChanged) return { what: 'YOUR FRONT PAGE', line: `${layoutDef?.name ?? 'Cinema'} · the app opens on it`, action: null };
     if (layoutDef?.plus) return { what: `${layoutDef.name.toUpperCase()} IS STREAMING+`, line: "One of the Streaming+ Pack's 13 front pages", action: { label: 'Streaming+ ›', disabled: false, go: () => openStreamingPlusSheet({ source: 'brand-front-page', focus: 'brand', line: `${layoutDef.name} is one of the Streaming+ Pack's 13 front pages.` }) } };
@@ -213,12 +234,12 @@ export const StreamingBrandStudio: React.FC<StreamingBrandStudioProps> = ({
     <div className={css.studio} data-epx-root style={brandVars(draft)}>
       <header className={css.head}>
         <button type="button" className={css.back} onClick={onClose} aria-label="Close the brand studio">←</button>
-        <span><small>BRAND STUDIO</small><b>{brand.name || 'UNNAMED'}</b></span>
+        <span><small>BRAND STUDIO</small><b>{view.name || brand.name || 'UNNAMED'}</b></span>
       </header>
 
       <div className={css.scroll}>
         {/* #119: off the Look tab the preview and the tabs stay in sight while the choices scroll under them */}
-        <div className={cx(css.top, tab !== 'LOOK' && css.topSticky)}>
+        <div className={cx(css.top, tab !== 'LOOK' && tab !== 'NAME' && css.topSticky)}>
         {tab === 'IDENT' ? (
           /* #119: the ident itself, as viewers see it when the app opens: the chosen kit with the chosen sound */
           <section className={cx(css.preview, css.stagePreview)} aria-label="Live preview">
@@ -255,15 +276,15 @@ export const StreamingBrandStudio: React.FC<StreamingBrandStudioProps> = ({
         <section className={css.preview} style={{ background: `radial-gradient(120% 120% at 20% 0%, ${brandDeep(draft)}, #07080c 70%)` }} aria-label="Live preview">
           <div className={cx(css.lockup, css[`lockup${draft.lockupId}`])}>
             {draft.lockupId !== 'WORDMARK' && <span className={css.pmark} style={{ color: c }}><Mark brand={draft} /></span>}
-            <b style={{ fontFamily: tf.stack, fontWeight: tf.weight, letterSpacing: tf.spacing, textTransform: tf.transform }}>{brand.name || 'UNNAMED'}</b>
+            <b style={{ fontFamily: tf.stack, fontWeight: tf.weight, letterSpacing: tf.spacing, textTransform: tf.transform }}>{shownName || 'UNNAMED'}</b>
           </div>
           {/* #120: the app itself in the new look: its top bar and its front page, drawn as the app draws them */}
-          <span className={css.phone}><span className={css.pscreen}><StreamingViewerHomePreview layoutId={frontPage.currentId || layout} brand={draft} /></span></span>
+          <span className={css.phone}><span className={css.pscreen}><StreamingViewerHomePreview layoutId={frontPage.currentId || layout} brand={tab === 'NAME' ? { ...draft, name: shownName } : draft} /></span></span>
         </section>
         )}
 
         <div className={css.tabs} role="tablist" aria-label="Brand studio">
-          {([['LOOK', 'Look'], ['IDENT', 'Ident'], ['FRONT', 'Front page']] as const).map(([id, label]) => (
+          {([['LOOK', 'Look'], ['NAME', 'Name'], ['IDENT', 'Ident'], ['FRONT', 'Front page']] as const).map(([id, label]) => (
             <button key={id} type="button" role="tab" aria-selected={tab === id} className={cx(css.tab, tab === id && css.tabOn)}
               onClick={() => { setTab(id); setFeedback(null); }}>{label}</button>
           ))}
@@ -329,7 +350,40 @@ export const StreamingBrandStudio: React.FC<StreamingBrandStudioProps> = ({
                 </button>
               ))}
             </div>
-            <p className={css.note}>The name stays: it is the company's. A new look rolls out across the apps, the stores and the marketing.</p>
+            <p className={css.note}>A new look rolls out across the apps, the stores and the marketing. To change the name, open <b>Name</b>.</p>
+          </div>
+        )}
+
+        {tab === 'NAME' && (
+          <div className={css.pane}>
+            <p className={css.label}>THE NAME</p>
+            <input
+              className={css.nameInput}
+              type="text"
+              value={nameDraft}
+              maxLength={40}
+              placeholder={view.name || brand.name || 'New name'}
+              aria-label="New name for your service"
+              autoCapitalize="characters"
+              autoComplete="off"
+              spellCheck={false}
+              disabled={view.renameWaitWeeks > 0}
+              onChange={event => { setNameDraft(event.target.value); setFeedback(null); }}
+            />
+            {view.previousName && <p className={css.note}>Was <b>{view.previousName}</b> before the last rename.</p>}
+            <p className={css.label}>HOW PEOPLE MAY TAKE IT</p>
+            {view.renameOdds.live ? (
+              <div className={css.odds}>
+                <span className={css.oddWarm}><b>{Math.round(view.renameOdds.warm * 100)}%</b><small>Love it</small></span>
+                <span className={css.oddMixed}><b>{Math.round(view.renameOdds.mixed * 100)}%</b><small>Split</small></span>
+                <span className={css.oddCold}><b>{Math.round(view.renameOdds.cold * 100)}%</b><small>Miss the old</small></span>
+              </div>
+            ) : null}
+            <p className={css.note}>{view.renameOdds.hint}</p>
+            <p className={css.note}>
+              Loved, it lifts sign-ups for a few weeks. Panned, sign-ups dip and some people cancel. Either way it fades in about 6 weeks.
+              The company stays the same: your deals, rights and shows all carry over. Old news keeps the old name.
+            </p>
           </div>
         )}
 

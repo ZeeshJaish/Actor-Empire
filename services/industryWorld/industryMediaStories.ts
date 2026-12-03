@@ -54,7 +54,8 @@ export const getIndustryMediaSubjectKey = (event: IndustryEventFact): string => 
         return `platform-pricing:${event.companyId || event.platformId || event.id}`;
     }
     /* #117: a service's look and its app are one running story; its value against the rivals another */
-    if (event.type === 'PLATFORM_REBRANDED' || event.type === 'PLATFORM_APP_REDESIGNED') return `platform-brand:${event.companyId || event.platformId || event.id}`;
+    if (event.type === 'PLATFORM_REBRANDED' || event.type === 'PLATFORM_APP_REDESIGNED'
+        || event.type === 'PLATFORM_RENAME_PRAISED' || event.type === 'PLATFORM_RENAMED' || event.type === 'PLATFORM_RENAME_PANNED') return `platform-brand:${event.companyId || event.platformId || event.id}`;
     if (event.type === 'PLATFORM_VALUE_PRAISED' || event.type === 'PLATFORM_VALUE_CRITICISED') return `platform-value:${event.companyId || event.platformId || event.id}`;
     /* #143: a service in the weekly Top 10 is one running story */
     if (event.type === 'PLATFORM_CHART_MOMENT') return `platform-chart:${event.companyId || event.platformId || event.id}`;
